@@ -41,7 +41,22 @@ function fmt(ms: number): string {
 
 const kt = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${Math.round(n)}`)
 const usd = (n: number) => `$${n.toFixed(2)}`
-const bar = (pct: number) => '█'.repeat(Math.max(0, Math.min(20, Math.round(pct / 5)))) || '·'
+
+// ---- layout helpers (shared look with nemo-flow and nemo-helper) ----
+const LABEL_W = 9 // label column of every band row
+const PAD = 1 // left indent of every band row
+const NB = '\u00a0' // keeps "5h 42%" together when a line wraps
+const glue = (s: string) => s.replace(/ /g, NB)
+const onOff = (name: string, on: boolean) => `${name} ${on ? 'AN' : 'aus'}`
+const padR = (s: string, n: number) => (s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length))
+const padL = (s: string, n: number) => (s.length >= n ? s : ' '.repeat(n - s.length) + s)
+const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`)
+const pctOf = (part: number, all: number) => (all > 0 ? Math.round((part / all) * 100) : 0)
+// A bar of fixed width, readable without color: filled █, empty ░.
+function meter(pct: number, w = 10): string {
+  const f = Math.max(0, Math.min(w, Math.round((pct / 100) * w)))
+  return '█'.repeat(f) + '░'.repeat(w - f)
+}
 
 // Where the window lands at reset if the pace so far holds, and when it hits 100%.
 function forecast(r: SessionRateLimit, now: number) {
@@ -116,39 +131,39 @@ function tipsFor(
   if (sys.length >= 3) {
     const cost = sys.reduce((n, t) => n + t.usd, 0)
     out.push(
-      `${sys.length} Läufe (${usd(cost)}) wurden nur durch Hintergrund-Meldungen ausgelöst (Agenten, PR-Ereignisse). Weniger parallele Agenten und beendete PR-Beobachtung sparen Läufe.`,
+      `${sys.length} Läufe (${usd(cost)}) nur durch Hintergrund-Meldungen. Weniger parallele Agenten, PR-Beobachtung beenden.`,
     )
   }
   const cold = list.filter(t => (t.tokens?.write ?? 0) > 60_000)
   if (cold.length > 0) {
     const w = cold.reduce((n, t) => n + (t.tokens?.write ?? 0), 0)
     out.push(
-      `${cold.length}× wurde der Verlauf neu in den Cache geschrieben (zusammen ~${kt(w)} Tokens). Das passiert nach Pausen über 5 Min: Fragen bündeln oder den Cache-Wächter nutzen.`,
+      `${cold.length}× Cache neu geschrieben (~${kt(w)} Tokens), meist nach über 5 Min Pause. Fragen bündeln oder Cache halten.`,
     )
   }
   const top = [...list].sort((a, b) => b.usd - a.usd)[0]
   if (top && top.usd >= 0.5) {
-    out.push(`Teuerster Lauf: #${top.n} mit ${usd(top.usd)}. Klicke ihn an, um zu sehen, welche Werkzeuge dahinter stecken.`)
+    out.push(`Teuerster Lauf #${top.n}: ${usd(top.usd)}. Unten anklicken für Details.`)
   }
   if (mcpTokens > 8_000) {
-    out.push(`MCP-Werkzeuge belegen ~${kt(mcpTokens)} Tokens bei jedem Schritt. Nicht benötigte Server in den Einstellungen abschalten.`)
+    out.push(`MCP-Werkzeuge: ~${kt(mcpTokens)} Tokens pro Schritt. Unnötige Server abschalten.`)
   }
   if (memTokens > 6_000) {
-    out.push(`Anweisungsdateien (CLAUDE.md u. a.) belegen ~${kt(memTokens)} Tokens bei jedem Schritt. Kürzen oder aufteilen lohnt.`)
+    out.push(`CLAUDE.md u. a.: ~${kt(memTokens)} Tokens pro Schritt. Kürzen lohnt.`)
   }
   const msg = breakdown.find(c => /messages/i.test(c.name))
   const total = breakdown.reduce((n, c) => n + c.tokens, 0)
   if (msg && total > 0 && msg.tokens / total > 0.6) {
-    out.push(`${Math.round((msg.tokens / total) * 100)}% des Kontexts ist Gesprächsverlauf. /compact oder bei neuem Thema /clear.`)
+    out.push(`${Math.round((msg.tokens / total) * 100)}% des Kontexts ist Verlauf: /compact, bei neuem Thema /clear.`)
   }
   const sum = tools.reduce((n, t) => n + t.chars, 0)
   const big = [...tools].sort((a, b) => b.chars - a.chars)[0]
   if (big && sum > 0 && big.chars / sum > 0.4) {
-    out.push(`${big.name} liefert ${Math.round((big.chars / sum) * 100)}% aller Werkzeug-Ergebnisse. Gezielter suchen (Grep, Zeilenbereiche) spart Kontext.`)
+    out.push(`${big.name} liefert ${Math.round((big.chars / sum) * 100)}% der Werkzeug-Ergebnisse: gezielter suchen (Grep, Zeilenbereiche).`)
   }
-  if (ctx >= 65) out.push(`Kontext ${Math.round(ctx)}% voll: jetzt kompaktieren, bevor das Limit leidet.`)
-  out.push('Einfache Aufgaben mit kleinerem Modell oder niedrigem Aufwand starten.')
-  out.push('Lange Dateien nie komplett lesen lassen; Bash-Ausgaben mit head/tail begrenzen.')
+  if (ctx >= 65) out.push(`Kontext ${Math.round(ctx)}% voll: jetzt kompaktieren.`)
+  out.push('Einfache Aufgaben: kleineres Modell oder niedriger Aufwand.')
+  out.push('Große Dateien nicht ganz lesen, Bash-Ausgaben mit head/tail begrenzen.')
   return out
 }
 
@@ -333,18 +348,20 @@ export const register: Register = on => {
     return { text: hidden ? 'Band an.' : 'Band aus.' }
   })
 
+  // Band: one row "Limit", unfolding to "Schalter" and "Aktion" rows under the same label column.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || (await read($, isHidden))) return next(e)
     const u = await $.session.usage()
     const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
+    const isNarrow = e.props.bodyColumns < 72
 
     const parts = u.rateLimits.map(r => {
       const f = forecast(r, now)
       let s = `${NAME[r.kind] ?? r.kind} ${Math.round(r.percentUsed)}%`
-      if (f?.projected !== undefined) s += ` →~${Math.round(f.projected)}%`
-      if (f) s += ` (Reset ${fmt(f.resetIn)})`
-      return { s, hot: r.percentUsed >= 90 || !!f?.early }
+      if (!isNarrow && f?.projected !== undefined) s += ` →~${Math.round(f.projected)}%`
+      if (f) s += ` ↻${fmt(f.resetIn)}`
+      return { s: glue(s), hot: r.percentUsed >= 90 || !!f?.early }
     })
     const hot = parts.some(p => p.hot)
     const cache = u.promptCache
@@ -352,14 +369,14 @@ export const register: Register = on => {
     const keepOn = until > now
     const cacheTxt = cache
       ? cache.isWarm && cache.expiresAt
-        ? `Cache warm ${fmt(cache.expiresAt - now)}${keepOn ? ' (Wächter)' : ''}`
-        : 'Cache kalt'
+        ? glue(`Cache ${fmt(cache.expiresAt - now)}${keepOn ? ' gehalten' : ''}`)
+        : glue('Cache kalt')
       : ''
     const ctxTxt =
-      u.context.percent !== undefined ? `Kontext ${Math.round(u.context.percent)}%` : ''
-    const line =
-      [...parts.map(p => p.s), ctxTxt, cacheTxt].filter(Boolean).join(' · ') ||
-      'Limit-Guard: warte auf die erste Messung'
+      u.context.percent !== undefined
+        ? glue(`${isNarrow ? 'Ktx' : 'Kontext'} ${Math.round(u.context.percent)}%`)
+        : ''
+    const line = [...parts.map(p => p.s), ctxTxt, cacheTxt].filter(Boolean).join(' · ') || 'warte auf Messung'
 
     const open = await read($, isOpen)
     const trim = await read($, isTrimOn)
@@ -368,107 +385,102 @@ export const register: Register = on => {
     const nPings = await read($, pings)
 
     return (
-      <Box flexDirection="column">
-        <Box columnGap={1}>
+      <Box flexDirection="column" paddingLeft={PAD}>
+        <Box columnGap={2}>
+          <Box width={LABEL_W} flexShrink={0}>
+            <Text dimColor>Limit</Text>
+          </Box>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text bold={hot} color={hot ? 'warning' : undefined}>
+              {hot ? '⚠ ' : ''}
+              {line}
+            </Text>
+          </Box>
           <Button
             key="toggle"
-            label={open ? '▾' : '▸'}
+            dimColor
+            label={open ? '▾ weniger' : '▸ mehr'}
             onPress={() => update($, isOpen, v => !v)}
           />
-          <Text dimColor={!hot} bold={hot}>
-            {hot ? '⚠ ' : ''}
-            {line}
-          </Text>
         </Box>
         {open && (
-          <Box flexDirection="column" paddingLeft={4} paddingTop={1} rowGap={1}>
-            <Box flexWrap="wrap" columnGap={2}>
-              <Button
-                key="trim"
-                label={`Read-Schutz + Kürzen: ${trim ? 'AN' : 'aus'}`}
-                onPress={() => update($, isTrimOn, v => !v)}
-              />
+          <Box columnGap={2}>
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text dimColor>Schalter</Text>
+            </Box>
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+              <Button key="trim" label={onOff('Kürzen', trim)} onPress={() => update($, isTrimOn, v => !v)} />
               <Button
                 key="auto"
-                label={`Auto-Compact ab ${AUTO_AT}%: ${auto ? 'AN' : 'aus'}`}
+                label={onOff(`Auto-Compact ${AUTO_AT}%`, auto)}
                 onPress={() => update($, isAutoCompact, v => !v)}
               />
+              {keepOn ? (
+                <Button
+                  key="keepoff"
+                  label={`Cache halten AN · ${fmt(until - now)} · ${nPings}/${PING_CAP}`}
+                  onPress={() => stopKeep($)}
+                />
+              ) : (
+                <Button key="keep" label={onOff('Cache halten', false)} onPress={() => update($, isKeepAsk, () => true)} />
+              )}
             </Box>
-            <Box flexWrap="wrap" columnGap={2}>
+          </Box>
+        )}
+        {open && !keepOn && ask && (
+          <Box columnGap={2}>
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text bold>Sicher?</Text>
+            </Box>
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+              <Text bold>{glue(`⚠ bis ${PING_CAP} Pings,`)} {glue('kosten Tokens')}</Text>
+              <Button
+                key="keep90"
+                label="Ja, 90 Min"
+                onPress={() => {
+                  void update($, pings, () => 0)
+                  void update($, keepUntil, () => now + 90 * 60_000)
+                  void update($, isKeepAsk, () => false)
+                  void armKeep($)
+                }}
+              />
+              <Button
+                key="keep3h"
+                label="Ja, 3 Std"
+                onPress={() => {
+                  void update($, pings, () => 0)
+                  void update($, keepUntil, () => now + 3 * HOUR)
+                  void update($, isKeepAsk, () => false)
+                  void armKeep($)
+                }}
+              />
+              <Button key="keepno" dimColor label="Abbrechen" onPress={() => update($, isKeepAsk, () => false)} />
+            </Box>
+          </Box>
+        )}
+        {open && (
+          <Box columnGap={2}>
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text dimColor>Aktion</Text>
+            </Box>
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               <Button
                 key="compact"
-                label="Jetzt kompaktieren"
+                label="Kompaktieren"
                 onPress={() => {
                   void $.session.compact({ instructions: 'Keep: goal, decisions, open tasks, file paths touched.' })
                 }}
               />
               <Button
                 key="pane"
-                label="Details und Läufe"
+                label="Details"
                 onPress={() => {
                   void update($, view, () => 0)
                   void $.ui.open({ id: PANE, title: 'Limit Guard' })
                 }}
               />
-              <Button
-                key="hide"
-                label="Band ausblenden"
-                onPress={() => update($, isHidden, () => true)}
-              />
+              <Button key="hide" dimColor label="Band aus" onPress={() => update($, isHidden, () => true)} />
             </Box>
-            {keepOn && (
-              <Box flexWrap="wrap" columnGap={2}>
-                <Text>
-                  Cache-Wächter aktiv, noch {fmt(until - now)}, {nPings} Pings
-                </Text>
-                <Button key="keepoff" label="Wächter aus" onPress={() => stopKeep($)} />
-              </Box>
-            )}
-            {!keepOn && !ask && (
-              <Box>
-                <Button
-                  key="keep"
-                  label="Cache warm halten …"
-                  onPress={() => update($, isKeepAsk, () => true)}
-                />
-              </Box>
-            )}
-            {!keepOn && ask && (
-              <Box flexDirection="column" rowGap={1}>
-                <Text bold>
-                  ⚠ Sendet kurz vor Ablauf kleine Anfragen (etwa alle 5 bis 55 Min, höchstens {PING_CAP}).
-                  Jede kostet Tokens, die Wirkung auf dein 5h- und Wochenlimit ist unklar. Stoppt von
-                  selbst, wenn der Cache schon kalt ist.
-                </Text>
-                <Box flexWrap="wrap" columnGap={2}>
-                  <Button
-                    key="keep90"
-                    label="Ja, 90 Min"
-                    onPress={() => {
-                      void update($, pings, () => 0)
-                      void update($, keepUntil, () => now + 90 * 60_000)
-                      void update($, isKeepAsk, () => false)
-                      void armKeep($)
-                    }}
-                  />
-                  <Button
-                    key="keep3h"
-                    label="Ja, 3 Std"
-                    onPress={() => {
-                      void update($, pings, () => 0)
-                      void update($, keepUntil, () => now + 3 * HOUR)
-                      void update($, isKeepAsk, () => false)
-                      void armKeep($)
-                    }}
-                  />
-                  <Button
-                    key="keepno"
-                    label="Abbrechen"
-                    onPress={() => update($, isKeepAsk, () => false)}
-                  />
-                </Box>
-              </Box>
-            )}
           </Box>
         )}
       </Box>
@@ -483,63 +495,96 @@ export const register: Register = on => {
     const sel = await read($, view)
     const room = Math.max(8, (e.viewport?.rows ?? 30) - 4)
     const savedChars = await read($, saved)
+    // Usable cells across: the pane is narrow (about 60), keep tables inside it.
+    const W = Math.max(36, Math.min(90, (e.viewport?.columns ?? 60) - 2))
+    const NAME_W = Math.max(10, Math.min(24, W - 30))
+
+    const heading = (title: string, meta?: string) => (
+      <Text>
+        <Text bold>{title}</Text>
+        {meta ? <Text dimColor>{`  ${meta}`}</Text> : ''}
+      </Text>
+    )
 
     // ---- detail of one run ----
     const t = sel > 0 ? list.find(x => x.n === sel) : undefined
     if (t) {
       const sum = t.tools.reduce((n, x) => n + x.chars, 0)
+      const delta = t.ctx - t.ctxFrom
+      const kv: [string, string][] = [
+        ['Kontext', `${t.ctxFrom}% → ${t.ctx}% (${delta >= 0 ? '+' : ''}${delta})`],
+        ['Dauer', `${Math.round(t.ms / 1000)} s`],
+      ]
+      if (t.tokens) {
+        kv.push(
+          ['Eingabe', kt(t.tokens.input)],
+          ['Ausgabe', kt(t.tokens.output)],
+          ['Cache gel.', kt(t.tokens.read)],
+          ['Cache neu', kt(t.tokens.write)],
+        )
+      }
+      const notesFor: string[] = []
+      if ((t.tokens?.write ?? 0) > 60_000)
+        notesFor.push(`~${kt(t.tokens?.write ?? 0)} Tokens neu in den Cache: Cache war kalt (Pause oder Modellwechsel).`)
+      if (t.isSystem) notesFor.push('Lauf nur wegen einer Meldung. Viele davon: weniger Agenten.')
+      if (sum / 4 > 20_000) notesFor.push('Große Werkzeug-Ergebnisse: gezielter suchen, Ausgaben begrenzen.')
+      if (t.usd >= 0.5) notesFor.push('Teurer Lauf: viele Schritte, jeder liest den ganzen Kontext.')
+      if (notesFor.length === 0) notesFor.push('Unauffällig.')
+
       return (
         <Box flexDirection="column" rowGap={1}>
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             <Button key="back" label="← Zurück" onPress={() => update($, view, () => 0)} />
             <Text bold>
-              Lauf #{t.n} · {usd(t.usd)}
+              {glue(`Lauf #${t.n}`)} · {usd(t.usd)}
             </Text>
           </Box>
-          <Text>{t.isSystem ? 'Ausgelöst durch eine Hintergrund-Meldung.' : 'Dein Prompt:'}</Text>
-          <Text dimColor>{t.prompt || t.label}</Text>
+
           <Box flexDirection="column">
-            <Text bold>Zahlen</Text>
-            <Text>
-              Kontext {t.ctxFrom}% → {t.ctx}% ({t.ctx - t.ctxFrom >= 0 ? '+' : ''}
-              {t.ctx - t.ctxFrom} Punkte) · Dauer {Math.round(t.ms / 1000)} s
-            </Text>
-            {t.tokens && (
-              <Text>
-                Eingabe {kt(t.tokens.input)} · Ausgabe {kt(t.tokens.output)} · Cache gelesen{' '}
-                {kt(t.tokens.read)} · Cache geschrieben {kt(t.tokens.write)}
+            {heading(t.isSystem ? 'Auslöser' : 'Prompt', t.isSystem ? 'Hintergrund-Meldung' : undefined)}
+            <Box paddingLeft={2}>
+              <Text dimColor maxLines={6}>
+                {t.prompt || t.label}
               </Text>
-            )}
-            {!t.tokens && <Text dimColor>Keine Token-Aufteilung für diesen Lauf.</Text>}
+            </Box>
           </Box>
+
           <Box flexDirection="column">
-            <Text bold>Werkzeuge in diesem Lauf</Text>
-            {t.tools.length === 0 && <Text dimColor>Keine.</Text>}
-            {t.tools.map(x => (
-              <Text>
-                {x.name} ×{x.n} · ~{kt(x.chars / 4)} Tokens Ergebnis
-                {sum > 0 ? ` (${Math.round((x.chars / sum) * 100)}%)` : ''}
-              </Text>
-            ))}
+            {heading('Zahlen')}
+            <Box mono flexDirection="column" paddingLeft={2}>
+              {kv.map(([k, v]) => (
+                <Text wrap="truncate-end">
+                  <Text dimColor>{padR(k, 11)}</Text>
+                  {v}
+                </Text>
+              ))}
+              {!t.tokens && <Text dimColor>keine Token-Aufteilung</Text>}
+            </Box>
           </Box>
+
           <Box flexDirection="column">
-            <Text bold>Was das heißt</Text>
-            {(t.tokens?.write ?? 0) > 60_000 && (
-              <Text dimColor>
-                • Hier wurden ~{kt(t.tokens?.write ?? 0)} Tokens neu in den Cache geschrieben: der Cache
-                war kalt (Pause über 5 Min oder Modellwechsel).
-              </Text>
-            )}
-            {t.isSystem && (
-              <Text dimColor>• Ein Lauf nur wegen einer Meldung. Viele davon: weniger parallele Agenten.</Text>
-            )}
-            {sum / 4 > 20_000 && (
-              <Text dimColor>• Große Werkzeug-Ergebnisse: gezielter suchen oder Ausgaben begrenzen.</Text>
-            )}
-            {t.usd >= 0.5 && <Text dimColor>• Teurer Lauf: viele Schritte, jeder liest den ganzen Kontext.</Text>}
-            {t.usd < 0.5 && (t.tokens?.write ?? 0) <= 60_000 && sum / 4 <= 20_000 && !t.isSystem && (
-              <Text dimColor>• Unauffällig.</Text>
-            )}
+            {heading('Werkzeuge', t.tools.length ? `${t.tools.length} · ~${kt(sum / 4)} Tokens` : undefined)}
+            <Box mono flexDirection="column" paddingLeft={2}>
+              {t.tools.length === 0 && <Text dimColor>keine</Text>}
+              {t.tools.map(x => (
+                <Text wrap="truncate-end">
+                  {meter(pctOf(x.chars, sum))} {padR(cut(x.name, NAME_W), NAME_W)} {padL(`×${x.n}`, 4)}{' '}
+                  {padL(kt(x.chars / 4), 5)} {padL(`${pctOf(x.chars, sum)}%`, 4)}
+                </Text>
+              ))}
+            </Box>
+          </Box>
+
+          <Box flexDirection="column">
+            {heading('Hinweise')}
+            <Box flexDirection="column" paddingLeft={2}>
+              {notesFor.map(x => (
+                <Box columnGap={1}>
+                  <Text dimColor>•</Text>
+                  <Text dimColor>{x}</Text>
+                </Box>
+              ))}
+            </Box>
           </Box>
         </Box>
       )
@@ -568,71 +613,115 @@ export const register: Register = on => {
     const toolSum = sessionTools.reduce((n, x) => n + x.chars, 0)
     const tips = tipsFor(list, cats, mcpTokens, memTokens, sessionTools, u.context.percent ?? 0)
     const runs = [...list].reverse().slice(0, Math.max(10, room - 24))
+    const TITLE_W = Math.max(12, W - 26)
 
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box flexDirection="column">
-          <Text bold>Limits</Text>
-          {u.rateLimits.length === 0 && <Text dimColor>Noch keine Messwerte.</Text>}
-          {u.rateLimits.map(r => {
-            const f = forecast(r, now)
-            return (
-              <Text>
-                {NAME[r.kind] ?? r.kind}: {Math.round(r.percentUsed)}%
-                {f ? `, Reset in ${fmt(f.resetIn)}` : ''}
-                {f?.projected !== undefined ? `, Prognose ~${Math.round(f.projected)}%` : ''}
-                {f?.early && f.hitIn !== undefined ? ` – Limit in ~${fmt(f.hitIn)}, VOR dem Reset!` : ''}
-              </Text>
-            )
-          })}
-          <Text dimColor>
-            Kosten dieser Session ~{usd(u.cost?.usd ?? 0)} (Schätzung) · Gekürzt: ~{kt(savedChars / 4)} Tokens
-          </Text>
+          {heading('Limits', `Session ~${usd(u.cost?.usd ?? 0)} · gekürzt ~${kt(savedChars / 4)} Tokens`)}
+          <Box mono flexDirection="column" paddingLeft={2}>
+            {u.rateLimits.length === 0 && <Text dimColor>noch keine Messwerte</Text>}
+            {u.rateLimits.map(r => {
+              const f = forecast(r, now)
+              const pct = Math.round(r.percentUsed)
+              const isHot = r.percentUsed >= 90 || !!f?.early
+              return (
+                <Box flexDirection="column">
+                  <Text wrap="truncate-end" bold={isHot}>
+                    {padR(NAME[r.kind] ?? r.kind, 3)} {meter(pct)} {padL(`${pct}%`, 4)}
+                    <Text dimColor>
+                      {f ? `  ↻ ${padR(fmt(f.resetIn), 6)}` : ''}
+                      {f?.projected !== undefined ? `  →~${Math.round(f.projected)}%` : ''}
+                    </Text>
+                  </Text>
+                  {f?.early && f.hitIn !== undefined && (
+                    <Text bold color="warning">
+                      {'    '}⚠ voll in ~{fmt(f.hitIn)}, vor dem Reset
+                    </Text>
+                  )}
+                </Box>
+              )
+            })}
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Wohin gehen die Tokens? (Kontext jetzt: {Math.round(u.context.percent ?? 0)}%)</Text>
-          {cats.length === 0 && <Text dimColor>Noch keine Aufteilung.</Text>}
-          {cats.map(c => (
-            <Text>
-              {bar((c.tokens / Math.max(1, catSum)) * 100)} {c.name} {kt(c.tokens)} (
-              {Math.round((c.tokens / Math.max(1, catSum)) * 100)}%)
-            </Text>
-          ))}
+          {heading('Kontext', `${Math.round(u.context.percent ?? 0)}% belegt`)}
+          <Box mono flexDirection="column" paddingLeft={2}>
+            {cats.length === 0 && <Text dimColor>noch keine Aufteilung</Text>}
+            {cats.map(c => (
+              <Text wrap="truncate-end">
+                {meter(pctOf(c.tokens, catSum))} {padR(cut(c.name, NAME_W), NAME_W)} {padL(kt(c.tokens), 5)}{' '}
+                {padL(`${pctOf(c.tokens, catSum)}%`, 4)}
+              </Text>
+            ))}
+          </Box>
           {mcpTop.length > 0 && (
-            <Text dimColor>
-              Größte MCP-Werkzeuge: {mcpTop.map(m => `${m.serverName}/${m.name} ${kt(m.tokens)}`).join(' · ')}
-            </Text>
+            <Box flexDirection="column" paddingLeft={2}>
+              <Text dimColor>Größte MCP-Werkzeuge</Text>
+              <Box mono flexDirection="column" paddingLeft={2}>
+                {mcpTop.map(m => (
+                  <Text dimColor wrap="truncate-end">
+                    {padR(cut(`${m.serverName}/${m.name}`, NAME_W + 11), NAME_W + 11)} {padL(kt(m.tokens), 5)}
+                  </Text>
+                ))}
+              </Box>
+            </Box>
           )}
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Was Werkzeuge in den Kontext bringen</Text>
-          {sessionTools.length === 0 && <Text dimColor>Noch nichts.</Text>}
-          {sessionTools.slice(0, 6).map(x => (
-            <Text>
-              {bar((x.chars / Math.max(1, toolSum)) * 100)} {x.name} ×{x.n} · ~{kt(x.chars / 4)} Tokens
-            </Text>
-          ))}
+          {heading('Werkzeuge', sessionTools.length ? `~${kt(toolSum / 4)} Tokens Ergebnis` : undefined)}
+          <Box mono flexDirection="column" paddingLeft={2}>
+            {sessionTools.length === 0 && <Text dimColor>noch nichts</Text>}
+            {sessionTools.slice(0, 6).map(x => (
+              <Text wrap="truncate-end">
+                {meter(pctOf(x.chars, toolSum))} {padR(cut(x.name, NAME_W), NAME_W)} {padL(`×${x.n}`, 4)}{' '}
+                {padL(kt(x.chars / 4), 5)}
+              </Text>
+            ))}
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Spar-Tipps für diese Session</Text>
-          {tips.map(x => (
-            <Text dimColor>• {x}</Text>
-          ))}
+          {heading('Spar-Tipps')}
+          <Box flexDirection="column" paddingLeft={2}>
+            {tips.map(x => (
+              <Box columnGap={1}>
+                <Text dimColor>•</Text>
+                <Text dimColor>{x}</Text>
+              </Box>
+            ))}
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Läufe (anklicken für Details)</Text>
-          {runs.length === 0 && <Text dimColor>Noch keine.</Text>}
-          {runs.map(x => (
-            <Button
-              key={`run${x.n}`}
-              label={`#${x.n}  ${usd(x.usd)}  ctx ${x.ctx}%  ${x.label}`}
-              onPress={() => update($, view, () => x.n)}
-            />
-          ))}
+          {heading('Läufe', runs.length ? 'Nr. anklicken für Details' : undefined)}
+          <Box flexDirection="column" paddingLeft={2}>
+            {runs.length === 0 && <Text dimColor>noch keine</Text>}
+            {runs.length > 0 && (
+              <Box columnGap={1}>
+                <Box width={6} flexShrink={0}>
+                  <Text dimColor>Nr</Text>
+                </Box>
+                <Box mono>
+                  <Text dimColor>{`${padL('Kosten', 6)}  ${padL('Ktx', 4)}  Titel`}</Text>
+                </Box>
+              </Box>
+            )}
+            {runs.map(x => (
+              <Box columnGap={1}>
+                <Box width={6} flexShrink={0}>
+                  <Button key={`run${x.n}`} label={`#${x.n}`} onPress={() => update($, view, () => x.n)} />
+                </Box>
+                <Box mono flexShrink={1}>
+                  <Text wrap="truncate-end">
+                    {padL(usd(x.usd), 6)}  {padL(`${x.ctx}%`, 4)}  <Text dimColor={x.isSystem}>{cut(x.label, TITLE_W)}</Text>
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+          </Box>
         </Box>
       </Box>
     )
