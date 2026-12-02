@@ -52,7 +52,8 @@ const padR = (s: string, n: number) => (s.length >= n ? s.slice(0, n) : s + ' '.
 const padL = (s: string, n: number) => (s.length >= n ? s : ' '.repeat(n - s.length) + s)
 const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`)
 const pctOf = (part: number, all: number) => (all > 0 ? Math.round((part / all) * 100) : 0)
-// A bar of fixed width, readable without color: filled █, empty ░.
+const toolName = (n: string) => n.replace(/^mcp__(.+?)__/, '$1:')
+// A bar of fixed width, readable without color: filled █, empty ░ (terminal only).
 function meter(pct: number, w = 10): string {
   const f = Math.max(0, Math.min(w, Math.round((pct / 100) * w)))
   return '█'.repeat(f) + '░'.repeat(w - f)
@@ -185,6 +186,7 @@ export const register: Register = on => {
     cur = new Map()
     isRunning = true
     ctxFrom = Math.round((await $.session.usage()).context.percent ?? 0)
+    $.ui.invalidate('ui.render')
     return next(e)
   })
 
@@ -505,6 +507,19 @@ export const register: Register = on => {
         {meta ? <Text dimColor>{`  ${meta}`}</Text> : ''}
       </Text>
     )
+    // Block glyphs overrun the line in the desktop's monospaced face: draw the bar as two boxes
+    // there (track + fill, 10 cells), as █/░ text on the terminal. The percent next to it carries the value.
+    const isTerm = e.surface === 'terminal'
+    const bar = (pct: number, isHot = false) => {
+      const f = Math.max(0, Math.min(10, Math.round(pct / 10)))
+      return isTerm ? (
+        <Text>{meter(pct)}</Text>
+      ) : (
+        <Box width={10} height={1} flexShrink={0} backgroundColor="subtle">
+          {f > 0 && <Box width={f} height={1} backgroundColor={isHot ? 'warning' : 'suggestion'} />}
+        </Box>
+      )
+    }
 
     // ---- detail of one run ----
     const t = sel > 0 ? list.find(x => x.n === sel) : undefined
@@ -567,10 +582,13 @@ export const register: Register = on => {
             <Box mono flexDirection="column" paddingLeft={2}>
               {t.tools.length === 0 && <Text dimColor>keine</Text>}
               {t.tools.map(x => (
-                <Text wrap="truncate-end">
-                  {meter(pctOf(x.chars, sum))} {padR(cut(x.name, NAME_W), NAME_W)} {padL(`×${x.n}`, 4)}{' '}
-                  {padL(kt(x.chars / 4), 5)} {padL(`${pctOf(x.chars, sum)}%`, 4)}
-                </Text>
+                <Box columnGap={1}>
+                  {bar(pctOf(x.chars, sum))}
+                  <Text wrap="truncate-end">
+                    {padR(cut(toolName(x.name), NAME_W), NAME_W)} {padL(`×${x.n}`, 4)} {padL(kt(x.chars / 4), 5)}{' '}
+                    {padL(`${pctOf(x.chars, sum)}%`, 4)}
+                  </Text>
+                </Box>
               ))}
             </Box>
           </Box>
@@ -627,13 +645,17 @@ export const register: Register = on => {
               const isHot = r.percentUsed >= 90 || !!f?.early
               return (
                 <Box flexDirection="column">
-                  <Text wrap="truncate-end" bold={isHot}>
-                    {padR(NAME[r.kind] ?? r.kind, 3)} {meter(pct)} {padL(`${pct}%`, 4)}
-                    <Text dimColor>
-                      {f ? `  ↻ ${padR(fmt(f.resetIn), 6)}` : ''}
-                      {f?.projected !== undefined ? `  →~${Math.round(f.projected)}%` : ''}
+                  <Box columnGap={1}>
+                    <Text bold={isHot}>{padR(NAME[r.kind] ?? r.kind, 3)}</Text>
+                    {bar(pct, isHot)}
+                    <Text wrap="truncate-end" bold={isHot}>
+                      {padL(`${pct}%`, 4)}
+                      <Text dimColor>
+                        {f ? `  ↻ ${padR(fmt(f.resetIn), 6)}` : ''}
+                        {f?.projected !== undefined ? `  →~${Math.round(f.projected)}%` : ''}
+                      </Text>
                     </Text>
-                  </Text>
+                  </Box>
                   {f?.early && f.hitIn !== undefined && (
                     <Text bold color="warning">
                       {'    '}⚠ voll in ~{fmt(f.hitIn)}, vor dem Reset
@@ -650,10 +672,12 @@ export const register: Register = on => {
           <Box mono flexDirection="column" paddingLeft={2}>
             {cats.length === 0 && <Text dimColor>noch keine Aufteilung</Text>}
             {cats.map(c => (
-              <Text wrap="truncate-end">
-                {meter(pctOf(c.tokens, catSum))} {padR(cut(c.name, NAME_W), NAME_W)} {padL(kt(c.tokens), 5)}{' '}
-                {padL(`${pctOf(c.tokens, catSum)}%`, 4)}
-              </Text>
+              <Box columnGap={1}>
+                {bar(pctOf(c.tokens, catSum))}
+                <Text wrap="truncate-end">
+                  {padR(cut(c.name, NAME_W), NAME_W)} {padL(kt(c.tokens), 5)} {padL(`${pctOf(c.tokens, catSum)}%`, 4)}
+                </Text>
+              </Box>
             ))}
           </Box>
           {mcpTop.length > 0 && (
@@ -661,8 +685,9 @@ export const register: Register = on => {
               <Text dimColor>Größte MCP-Werkzeuge</Text>
               <Box mono flexDirection="column" paddingLeft={2}>
                 {mcpTop.map(m => (
-                  <Text dimColor wrap="truncate-end">
-                    {padR(cut(`${m.serverName}/${m.name}`, NAME_W + 11), NAME_W + 11)} {padL(kt(m.tokens), 5)}
+                  <Text wrap="truncate-end">
+                    {padR(cut(m.name.replace(/^mcp__.+?__/, ''), NAME_W + 4), NAME_W + 4)} {padL(kt(m.tokens), 5)}
+                    <Text dimColor>{`  ${m.serverName}`}</Text>
                   </Text>
                 ))}
               </Box>
@@ -675,10 +700,12 @@ export const register: Register = on => {
           <Box mono flexDirection="column" paddingLeft={2}>
             {sessionTools.length === 0 && <Text dimColor>noch nichts</Text>}
             {sessionTools.slice(0, 6).map(x => (
-              <Text wrap="truncate-end">
-                {meter(pctOf(x.chars, toolSum))} {padR(cut(x.name, NAME_W), NAME_W)} {padL(`×${x.n}`, 4)}{' '}
-                {padL(kt(x.chars / 4), 5)}
-              </Text>
+              <Box columnGap={1}>
+                {bar(pctOf(x.chars, toolSum))}
+                <Text wrap="truncate-end">
+                  {padR(cut(toolName(x.name), NAME_W), NAME_W)} {padL(`×${x.n}`, 4)} {padL(kt(x.chars / 4), 5)}
+                </Text>
+              </Box>
             ))}
           </Box>
         </Box>
@@ -698,14 +725,26 @@ export const register: Register = on => {
         <Box flexDirection="column">
           {heading('Läufe', runs.length ? 'Nr. anklicken für Details' : undefined)}
           <Box flexDirection="column" paddingLeft={2}>
-            {runs.length === 0 && <Text dimColor>noch keine</Text>}
-            {runs.length > 0 && (
+            {runs.length === 0 && !isRunning && <Text dimColor>noch keine</Text>}
+            {(runs.length > 0 || isRunning) && (
               <Box columnGap={1}>
                 <Box width={6} flexShrink={0}>
                   <Text dimColor>Nr</Text>
                 </Box>
                 <Box mono>
                   <Text dimColor>{`${padL('Kosten', 6)}  ${padL('Ktx', 4)}  Titel`}</Text>
+                </Box>
+              </Box>
+            )}
+            {isRunning && (
+              <Box columnGap={1}>
+                <Box width={6} flexShrink={0}>
+                  <Text bold>▸</Text>
+                </Box>
+                <Box mono flexShrink={1}>
+                  <Text wrap="truncate-end">
+                    {padL('läuft', 6)}  {padL(`${ctxFrom}%`, 4)}  <Text dimColor={isSystem}>{cut(label || '(ohne Text)', TITLE_W)}</Text>
+                  </Text>
                 </Box>
               </Box>
             )}
