@@ -1,1 +1,1 @@
-{ "name": "nemo-flow", "version": "0.1.0", "description": "Arbeitsfluss: Vorschläge fürs Weiterschreiben, Plan-Fortschritt, Aufwand-Knöpfe mit Spar-Modus.", "types": "./types/index.d.ts" }
+{ "name": "nemo-flow", "version": "0.2.0", "description": "Arbeitsfluss: Vorschläge fürs Weiterschreiben, Plan-Fortschritt, Aufwand-Knöpfe mit Spar-Modus.", "types": "./types/index.d.ts" }
