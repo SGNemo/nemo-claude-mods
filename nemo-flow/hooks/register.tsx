@@ -20,6 +20,15 @@ const lower = (a: string | undefined, cap: string) =>
   a === undefined || ORDER.indexOf(a) > ORDER.indexOf(cap) ? cap : a
 const MIN_ANSWER = 200 // shorter answers get no suggestions
 
+// ---- layout helpers (shared look with limit-guard and nemo-helper) ----
+const LABEL_W = 9 // label column of every band row
+const PAD = 1 // left indent of every band row
+const NB = '\u00a0' // keeps a value and its unit together when a row wraps
+const glue = (s: string) => s.replace(/ /g, NB)
+const onOff = (name: string, on: boolean) => `${name} ${on ? 'AN' : 'aus'}`
+const pickLabel = (on: boolean, name: string) => `${on ? '●' : '○'} ${name}`
+const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`)
+
 const STEP_SYSTEM =
   'Du schlägst dem Nutzer die nächsten Eingaben vor. Antworte nur mit JSON. ' +
   'Gib 2 bis 3 kurze, konkrete Folge-Prompts (höchstens 70 Zeichen, deutsch, aus Sicht des Nutzers) ' +
@@ -110,6 +119,7 @@ export const register: Register = on => {
     return { text: was ? 'Spar-Modus aus.' : `Spar-Modus an: ab ${SAVE_AT}% Limit höchstens „mittel“, ab ${SAVE_HARD}% „niedrig“.` }
   })
 
+  // Band rows: "Aufwand" (display · choice · switches), "Plan", "Weiter"; same label column as limit-guard.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -118,6 +128,7 @@ export const register: Register = on => {
     const stepsOn = await read($, isStepsOn)
     const planOpen = await read($, isPlanOpen)
     const save = await read($, isSaveMode)
+    const room = Math.max(24, e.props.bodyColumns - PAD - LABEL_W - 2)
 
     const done = list.filter(t => t.status === 'completed').length
     const cur = list.find(t => t.status === 'in_progress')
@@ -129,62 +140,79 @@ export const register: Register = on => {
     const nowEff = await read($, effortNow)
     const hot = await read($, limitPct)
     const capped = save && hot >= SAVE_AT
+    const shown = [nowEff ? glue(`jetzt ${LABEL[nowEff] ?? nowEff}`) : '', capped ? glue(`⇣ Spar ${Math.round(hot)}%`) : '']
+      .filter(Boolean)
+      .join(' · ')
+
+    const label = (text: string) => (
+      <Box width={LABEL_W} flexShrink={0}>
+        <Text dimColor>{text}</Text>
+      </Box>
+    )
+
     const effortRow = (
-      <Box flexDirection="column">
-        <Box flexWrap="wrap" columnGap={2}>
-          <Text dimColor>
-            Aufwand{nowEff ? `: ${LABEL[nowEff] ?? nowEff}` : ''}
-            {capped ? ` (Spar-Modus, ${Math.round(hot)}% Limit)` : ''}
-          </Text>
-        </Box>
-        <Box flexWrap="wrap" columnGap={2}>
-          <Button key="e-auto" label={`${pick === '' ? '● ' : ''}Standard`} onPress={() => update($, effortPick, () => '')} />
-          <Button key="e-low" label={`${pick === 'low' ? '● ' : ''}niedrig`} onPress={() => update($, effortPick, () => 'low')} />
-          <Button key="e-med" label={`${pick === 'medium' ? '● ' : ''}mittel`} onPress={() => update($, effortPick, () => 'medium')} />
-          <Button key="e-high" label={`${pick === 'high' ? '● ' : ''}hoch`} onPress={() => update($, effortPick, () => 'high')} />
-          <Button key="save" label={`Spar-Modus: ${save ? 'AN' : 'aus'}`} onPress={() => update($, isSaveMode, v => !v)} />
-          <Button key="steps" label={`Vorschläge: ${stepsOn ? 'AN' : 'aus'}`} onPress={() => update($, isStepsOn, v => !v)} />
+      <Box columnGap={2}>
+        {label('Aufwand')}
+        <Box flexWrap="wrap" columnGap={3} flexShrink={1}>
+          {shown !== '' && <Text bold={capped}>{shown}</Text>}
+          <Box flexWrap="wrap" columnGap={1}>
+            <Button key="e-auto" label={pickLabel(pick === '', 'Standard')} onPress={() => update($, effortPick, () => '')} />
+            <Button key="e-low" label={pickLabel(pick === 'low', 'niedrig')} onPress={() => update($, effortPick, () => 'low')} />
+            <Button key="e-med" label={pickLabel(pick === 'medium', 'mittel')} onPress={() => update($, effortPick, () => 'medium')} />
+            <Button key="e-high" label={pickLabel(pick === 'high', 'hoch')} onPress={() => update($, effortPick, () => 'high')} />
+          </Box>
+          <Box flexWrap="wrap" columnGap={1}>
+            <Button key="save" label={onOff('Spar', save)} onPress={() => update($, isSaveMode, v => !v)} />
+            <Button key="steps" label={onOff('Vorschläge', stepsOn)} onPress={() => update($, isStepsOn, v => !v)} />
+          </Box>
         </Box>
       </Box>
     )
 
-    if (!hasPlan && tips.length === 0) return effortRow
-
     return (
-      <Box flexDirection="column" rowGap={1}>
+      <Box flexDirection="column" paddingLeft={PAD}>
         {effortRow}
         {hasPlan && (
-          <Box flexDirection="column">
-            <Box columnGap={1}>
-              <Button key="plan" label={planOpen ? '▾' : '▸'} onPress={() => update($, isPlanOpen, v => !v)} />
+          <Box columnGap={2}>
+            {label('Plan')}
+            <Box flexGrow={1} flexShrink={1}>
               <Text>
-                Plan {done}/{list.length} {barText} {pct}%{cur ? ` · ${cur.activeForm}` : ''}
+                {glue(`${done}/${list.length} ${barText} ${pct}%`)}
+                {cur ? <Text dimColor>{` · ${cut(cur.activeForm, Math.max(12, room - 34))}`}</Text> : ''}
               </Text>
             </Box>
-            {planOpen &&
-              list.map(t => (
-                <Text dimColor={t.status !== 'in_progress'}>
-                  {'    '}
-                  {t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '·'} {t.content}
+            <Button key="plan" dimColor label={planOpen ? '▾ Liste' : '▸ Liste'} onPress={() => update($, isPlanOpen, v => !v)} />
+          </Box>
+        )}
+        {hasPlan && planOpen && (
+          <Box flexDirection="column" paddingLeft={LABEL_W + 2}>
+            {list.map(t => (
+              <Box columnGap={1}>
+                <Text bold={t.status === 'in_progress'} dimColor={t.status === 'completed'}>
+                  {t.status === 'completed' ? '✓' : t.status === 'in_progress' ? '▸' : '○'}
                 </Text>
-              ))}
+                <Text bold={t.status === 'in_progress'} dimColor={t.status === 'completed'}>
+                  {t.content}
+                </Text>
+              </Box>
+            ))}
           </Box>
         )}
         {tips.length > 0 && (
-          <Box flexDirection="column">
-            <Text dimColor>Wie weiter? (Klick füllt das Eingabefeld, gesendet wird nichts)</Text>
-            <Box flexWrap="wrap" columnGap={2}>
+          <Box columnGap={2}>
+            {label('Weiter')}
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
               {tips.map((s, i) => (
                 <Button
                   key={`s${i}`}
-                  label={`${i + 1}  ${s}`}
+                  label={`${i + 1} ${cut(s, Math.max(20, room - 4))}`}
                   onPress={() => {
                     void $.prompt.fill({ text: s, mode: 'replace' })
                     void update($, steps, () => [])
                   }}
                 />
               ))}
-              <Button key="s-off" label="Ausblenden" onPress={() => update($, steps, () => [])} />
+              <Button key="s-off" dimColor label="Ausblenden" onPress={() => update($, steps, () => [])} />
             </Box>
           </Box>
         )}
