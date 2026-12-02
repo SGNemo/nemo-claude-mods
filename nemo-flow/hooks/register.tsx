@@ -5,12 +5,19 @@ import type { Todo } from '../types'
 
 const steps = atom({ plugin: 'nemo-flow', key: 'steps' } as const, [], { shape: 'steps-1' })
 const todos = atom({ plugin: 'nemo-flow', key: 'todos' } as const, [], { shape: 'todos-1' })
-const isStepsOn = atom({ plugin: 'nemo-flow', key: 'isStepsOn' } as const, true)
+const isStepsOn = atom({ plugin: 'nemo-flow', key: 'isStepsOn' } as const, false)
 const isPlanOpen = atom({ plugin: 'nemo-flow', key: 'isPlanOpen' } as const, false)
 const isSaveMode = atom({ plugin: 'nemo-flow', key: 'isSaveMode' } as const, false)
-const isSaved = atom({ plugin: 'nemo-flow', key: 'isSaved' } as const, false)
+const effortPick = atom({ plugin: 'nemo-flow', key: 'effortPick' } as const, '')
+const effortNow = atom({ plugin: 'nemo-flow', key: 'effortNow' } as const, '')
+const limitPct = atom({ plugin: 'nemo-flow', key: 'limitPct' } as const, 0)
 
-const SAVE_AT = 80 // percent of a limit window
+const SAVE_AT = 80 // percent of a limit window: effort medium
+const SAVE_HARD = 95 // effort low
+const ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
+const LABEL: Record<string, string> = { low: 'niedrig', medium: 'mittel', high: 'hoch', xhigh: 'sehr hoch', max: 'maximal' }
+const lower = (a: string | undefined, cap: string) =>
+  a === undefined || ORDER.indexOf(a) > ORDER.indexOf(cap) ? cap : a
 const MIN_ANSWER = 200 // shorter answers get no suggestions
 
 const STEP_SYSTEM =
@@ -46,8 +53,6 @@ async function suggest($: any, answer: string, isAborted: boolean) {
 }
 
 export const register: Register = on => {
-  let isMade = false
-
   on('prompt.submit', async ($, e, next) => {
     await update($, steps, () => [])
     return next(e)
@@ -66,24 +71,30 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    if ((await read($, isSaveMode)) && !isMade) {
-      const hot = e.rateLimits.some(r => r.percentUsed >= SAVE_AT)
-      if (hot) {
-        isMade = true
-        $.ui.toast('Spar-Modus: setze den Denk-Aufwand auf „mittel“.')
-        void $.command.run({ command: 'effort', args: 'medium' }).catch(() => {
-          $.ui.toast('Spar-Modus: /effort ließ sich nicht setzen.')
-        })
-      }
-    }
+    const top = e.rateLimits.reduce((n, r) => Math.max(n, r.percentUsed), 0)
+    await update($, limitPct, () => top)
     return next(e)
+  })
+
+  // The effort of every request: your pick, lowered by the save mode while a limit is high.
+  on('turn.step', async function* ($, e, next) {
+    const pick = await read($, effortPick)
+    const save = await read($, isSaveMode)
+    const hot = await read($, limitPct)
+    const cur = typeof e.effort === 'string' ? e.effort : undefined
+    let want: string | undefined = pick || undefined
+    if (save && hot >= SAVE_HARD) want = lower(want ?? cur, 'low')
+    else if (save && hot >= SAVE_AT) want = lower(want ?? cur, 'medium')
+    const shown = want ?? cur ?? ''
+    if (shown !== (await read($, effortNow))) await update($, effortNow, () => shown)
+    return yield* next(want !== undefined && want !== cur ? { ...e, effort: want as 'low' } : e)
   })
 
   on('session.start', async ($, e, next) => {
     await update($, todos, () => [])
     await update($, steps, () => [])
     await $.command.register({ name: 'flow-steps', description: 'Vorschläge fürs Weiterschreiben ein/aus' })
-    await $.command.register({ name: 'flow-save', description: 'Spar-Modus (Aufwand mittel ab 80% Limit) ein/aus' })
+    await $.command.register({ name: 'flow-save', description: 'Spar-Modus (Aufwand sinkt bei hohem Limit) ein/aus' })
     return next(e)
   })
 
@@ -95,9 +106,8 @@ export const register: Register = on => {
 
   on('command.run', { command: 'flow-save' }, async $ => {
     const was = await read($, isSaveMode)
-    isMade = false
     await update($, isSaveMode, () => !was)
-    return { text: was ? 'Spar-Modus aus.' : `Spar-Modus an: ab ${SAVE_AT}% Limit wird der Aufwand auf „mittel“ gesetzt.` }
+    return { text: was ? 'Spar-Modus aus.' : `Spar-Modus an: ab ${SAVE_AT}% Limit höchstens „mittel“, ab ${SAVE_HARD}% „niedrig“.` }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -115,21 +125,40 @@ export const register: Register = on => {
     const pct = list.length ? Math.round((done / list.length) * 100) : 0
     const barText = '█'.repeat(Math.round(pct / 10)) + '░'.repeat(10 - Math.round(pct / 10))
 
-    if (!hasPlan && tips.length === 0) {
-      return (
+    const pick = await read($, effortPick)
+    const nowEff = await read($, effortNow)
+    const hot = await read($, limitPct)
+    const capped = save && hot >= SAVE_AT
+    const effortRow = (
+      <Box flexDirection="column">
         <Box flexWrap="wrap" columnGap={2}>
-          <Text dimColor>Aufwand</Text>
-          <Button key="e-low" label="niedrig" onPress={() => { void $.command.run({ command: 'effort', args: 'low' }).catch(() => $.ui.toast('/effort nicht verfügbar')) }} />
-          <Button key="e-med" label="mittel" onPress={() => { void $.command.run({ command: 'effort', args: 'medium' }).catch(() => $.ui.toast('/effort nicht verfügbar')) }} />
-          <Button key="e-high" label="hoch" onPress={() => { void $.command.run({ command: 'effort', args: 'high' }).catch(() => $.ui.toast('/effort nicht verfügbar')) }} />
+          <Text>
+            Aufwand: <Text bold>{LABEL[nowEff] ?? (nowEff || 'unbekannt')}</Text>
+            {pick ? ' (von dir festgelegt)' : ' (Standard der Session)'}
+            {capped ? ` · Spar-Modus drückt ihn wegen ${Math.round(hot)}% Limit` : ''}
+          </Text>
+        </Box>
+        <Box flexWrap="wrap" columnGap={2}>
+          <Button key="e-auto" label={`${pick === '' ? '● ' : ''}Standard`} onPress={() => update($, effortPick, () => '')} />
+          <Button key="e-low" label={`${pick === 'low' ? '● ' : ''}niedrig`} onPress={() => update($, effortPick, () => 'low')} />
+          <Button key="e-med" label={`${pick === 'medium' ? '● ' : ''}mittel`} onPress={() => update($, effortPick, () => 'medium')} />
+          <Button key="e-high" label={`${pick === 'high' ? '● ' : ''}hoch`} onPress={() => update($, effortPick, () => 'high')} />
           <Button key="save" label={`Spar-Modus: ${save ? 'AN' : 'aus'}`} onPress={() => update($, isSaveMode, v => !v)} />
           <Button key="steps" label={`Vorschläge: ${stepsOn ? 'AN' : 'aus'}`} onPress={() => update($, isStepsOn, v => !v)} />
         </Box>
-      )
-    }
+        <Text dimColor>
+          Aufwand = wie viel Claude nachdenkt: weniger spart Tokens, kann aber flacher antworten. Spar-Modus senkt
+          ihn automatisch auf „mittel“ ab {SAVE_AT}% und „niedrig“ ab {SAVE_HARD}% Limit. Vorschläge kosten pro
+          Antwort eine kleine Anfrage.
+        </Text>
+      </Box>
+    )
+
+    if (!hasPlan && tips.length === 0) return effortRow
 
     return (
       <Box flexDirection="column" rowGap={1}>
+        {effortRow}
         {hasPlan && (
           <Box flexDirection="column">
             <Box columnGap={1}>

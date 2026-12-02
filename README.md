@@ -5,7 +5,7 @@ Claude Code plugins for the Nemo project (`schweizer-taschenmesser`). Marketplac
 | Plugin | What it does |
 | --- | --- |
 | `limit-guard` | Band above the prompt with 5h/7d limit usage and a forecast until reset, context fill, cache status, warnings, cost per turn, switches for read guard and trimming of long shell output, auto compact. |
-| `nemo-flow` | Suggestions for what to type next (click fills the input, nothing is sent), plan progress bar from the agent's todo list, effort buttons and an optional save mode (effort medium at 80 % limit). |
+| `nemo-flow` | Suggestions for what to type next (click fills the input, nothing is sent), plan progress bar from the agent's todo list, effort buttons that show and set the thinking effort of every request, and a save mode that lowers it automatically (medium at 80 % limit, low at 95 %); suggestions are off by default. |
 | `nemo-helper` | Project pane (`/nemo`): git state, files touched this session, project map, quick commands, change notes of the chat; rule guard from the project's CLAUDE.md; commands `nemo-start`, `nemo-done`, `nemo-note`, `nemo-module`. |
 
 ## Install

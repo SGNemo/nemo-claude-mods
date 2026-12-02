@@ -8,7 +8,9 @@ declare module 'claude-code' {
       isStepsOn: boolean
       isPlanOpen: boolean
       isSaveMode: boolean
-      isSaved: boolean
+      effortPick: string
+      effortNow: string
+      limitPct: number
     }
   }
 }
