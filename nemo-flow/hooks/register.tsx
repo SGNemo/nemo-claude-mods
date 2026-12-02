@@ -132,10 +132,9 @@ export const register: Register = on => {
     const effortRow = (
       <Box flexDirection="column">
         <Box flexWrap="wrap" columnGap={2}>
-          <Text>
-            Aufwand: <Text bold>{LABEL[nowEff] ?? (nowEff || 'unbekannt')}</Text>
-            {pick ? ' (von dir festgelegt)' : ' (Standard der Session)'}
-            {capped ? ` · Spar-Modus drückt ihn wegen ${Math.round(hot)}% Limit` : ''}
+          <Text dimColor>
+            Aufwand{nowEff ? `: ${LABEL[nowEff] ?? nowEff}` : ''}
+            {capped ? ` (Spar-Modus, ${Math.round(hot)}% Limit)` : ''}
           </Text>
         </Box>
         <Box flexWrap="wrap" columnGap={2}>
@@ -146,11 +145,6 @@ export const register: Register = on => {
           <Button key="save" label={`Spar-Modus: ${save ? 'AN' : 'aus'}`} onPress={() => update($, isSaveMode, v => !v)} />
           <Button key="steps" label={`Vorschläge: ${stepsOn ? 'AN' : 'aus'}`} onPress={() => update($, isStepsOn, v => !v)} />
         </Box>
-        <Text dimColor>
-          Aufwand = wie viel Claude nachdenkt: weniger spart Tokens, kann aber flacher antworten. Spar-Modus senkt
-          ihn automatisch auf „mittel“ ab {SAVE_AT}% und „niedrig“ ab {SAVE_HARD}% Limit. Vorschläge kosten pro
-          Antwort eine kleine Anfrage.
-        </Text>
       </Box>
     )
 
