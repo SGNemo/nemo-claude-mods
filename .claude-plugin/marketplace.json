@@ -3,6 +3,7 @@
   "owner": { "name": "Nemo" },
   "plugins": [
     { "name": "limit-guard", "source": "./limit-guard" },
-    { "name": "nemo-helper", "source": "./nemo-helper" }
+    { "name": "nemo-helper", "source": "./nemo-helper" },
+    { "name": "nemo-flow", "source": "./nemo-flow" }
   ]
 }
