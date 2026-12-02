@@ -11,6 +11,7 @@ const isHidden = atom({ plugin: 'limit-guard', key: 'isHidden' } as const, false
 const isTrimOn = atom({ plugin: 'limit-guard', key: 'isTrimOn' } as const, true)
 const isAutoCompact = atom({ plugin: 'limit-guard', key: 'isAutoCompact' } as const, false)
 const isOpen = atom({ plugin: 'limit-guard', key: 'isOpen' } as const, false)
+const isKeepAsk = atom({ plugin: 'limit-guard', key: 'isKeepAsk' } as const, false)
 const saved = atom({ plugin: 'limit-guard', key: 'saved' } as const, 0)
 
 const BIG_FILE = 80_000 // bytes, about 20k tokens
@@ -213,6 +214,9 @@ export const register: Register = on => {
     const trim = await read($, isTrimOn)
     const auto = await read($, isAutoCompact)
     const { Button } = $.ui.resolve(e)
+    const keepName =
+      (await $.command.list().catch(() => [])).find(c => c.name.endsWith('keepwarm'))?.name
+    const ask = await read($, isKeepAsk)
 
     return (
       <Box flexDirection="column">
@@ -262,6 +266,53 @@ export const register: Register = on => {
                 onPress={() => update($, isHidden, () => true)}
               />
             </Box>
+            {keepName !== undefined && !ask && (
+              <Box flexWrap="wrap" columnGap={2}>
+                <Button
+                  key="keep"
+                  label="Cache warm halten …"
+                  onPress={() => update($, isKeepAsk, () => true)}
+                />
+                <Button
+                  key="keepoff"
+                  label="Cache-Pings aus"
+                  onPress={() => {
+                    void $.command.run({ command: keepName, args: 'off' })
+                  }}
+                />
+              </Box>
+            )}
+            {keepName !== undefined && ask && (
+              <Box flexDirection="column" rowGap={1}>
+                <Text bold>
+                  ⚠ Sendet im Hintergrund Ping-Anfragen (etwa alle 50 Min). Jeder Ping kostet Tokens,
+                  die Wirkung auf dein 5h- und Wochenlimit ist unklar.
+                </Text>
+                <Box flexWrap="wrap" columnGap={2}>
+                  <Button
+                    key="keep90"
+                    label="Ja, 90 Min"
+                    onPress={() => {
+                      void $.command.run({ command: keepName, args: '90m' })
+                      void update($, isKeepAsk, () => false)
+                    }}
+                  />
+                  <Button
+                    key="keep3h"
+                    label="Ja, 3 Std"
+                    onPress={() => {
+                      void $.command.run({ command: keepName, args: '3h' })
+                      void update($, isKeepAsk, () => false)
+                    }}
+                  />
+                  <Button
+                    key="keepno"
+                    label="Abbrechen"
+                    onPress={() => update($, isKeepAsk, () => false)}
+                  />
+                </Box>
+              </Box>
+            )}
           </Box>
         )}
       </Box>
