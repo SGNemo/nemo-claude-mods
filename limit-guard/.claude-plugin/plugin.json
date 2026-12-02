@@ -1,0 +1,1 @@
+{ "name": "limit-guard", "version": "0.1.0", "description": "Plan-Limit-Wächter: 5h/7d-Auslastung mit Hochrechnung bis zum Reset, Kontext-Füllstand, Cache-Status, Warnungen und Kosten pro Turn.", "types": "./types/index.d.ts" }

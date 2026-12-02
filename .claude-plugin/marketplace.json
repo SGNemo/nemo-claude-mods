@@ -1,0 +1,8 @@
+{
+  "name": "nemo-mods",
+  "owner": { "name": "Nemo" },
+  "plugins": [
+    { "name": "limit-guard", "source": "./limit-guard" },
+    { "name": "nemo-helper", "source": "./nemo-helper" }
+  ]
+}
