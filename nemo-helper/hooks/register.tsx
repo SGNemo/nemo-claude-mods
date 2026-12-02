@@ -26,6 +26,23 @@ const MAP: [string, string][] = [
   ['docs/ · .changes/', 'Doku; Change-Note vor jedem PR'],
 ]
 
+// ---- layout helpers (shared look with limit-guard and nemo-flow) ----
+const LABEL_W = 9 // label column of every band row
+const PAD = 1 // left indent of every band row
+const onOff = (name: string, on: boolean) => `${name} ${on ? 'AN' : 'aus'}`
+const padR = (s: string, n: number) => (s.length >= n ? s.slice(0, n) : s + ' '.repeat(n - s.length))
+const padL = (s: string, n: number) => (s.length >= n ? s : ' '.repeat(n - s.length) + s)
+const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`)
+// Shortens a path from the left, keeping whole folder names: "…/modules/x/index.ts".
+function shortPath(p: string, n: number): string {
+  if (p.length <= n) return p
+  const parts = p.split('/')
+  let out = parts.pop() ?? p
+  while (parts.length > 0 && `…/${parts[parts.length - 1]}/${out}`.length <= n) out = `${parts.pop()}/${out}`
+  out = `…/${out}`
+  return out.length <= n ? out : `…${out.slice(-(n - 1))}`
+}
+
 let isDirty = false // code edited since the last auto check
 let isI18nDirty = false
 
@@ -287,46 +304,53 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Band row "Regel?": same label column as limit-guard and nemo-flow; dismiss last and dim.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const list = await read($, learn)
     const one = list[0]
     if (!one || e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
     return (
-      <Box flexDirection="column">
-        <Text>
-          Als Regel merken? „{one.text}“
-        </Text>
-        <Box flexWrap="wrap" columnGap={2}>
-          <Button
-            key="l-here"
-            label="In ./CLAUDE.md speichern"
-            onPress={() => {
-              void saveLearn($, one.text, false)
-              void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
-            }}
-          />
-          <Button
-            key="l-global"
-            label="Global speichern"
-            onPress={() => {
-              void saveLearn($, one.text, true)
-              void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
-            }}
-          />
-          <Button
-            key="l-edit"
-            label="Bearbeiten"
-            onPress={() => {
-              void $.prompt.fill({ text: `Formuliere diese Regel kurz und allgemein für CLAUDE.md: ${one.text}`, mode: 'replace' })
-              void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
-            }}
-          />
-          <Button
-            key="l-skip"
-            label="Verwerfen"
-            onPress={() => update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))}
-          />
+      <Box flexDirection="column" paddingLeft={PAD}>
+        <Box columnGap={2}>
+          <Box width={LABEL_W} flexShrink={0}>
+            <Text dimColor>Regel?</Text>
+          </Box>
+          <Box flexDirection="column" flexShrink={1}>
+            <Text maxLines={2}>„{one.text}“</Text>
+            <Box flexWrap="wrap" columnGap={1}>
+              <Button
+                key="l-here"
+                label="Merken: Projekt"
+                onPress={() => {
+                  void saveLearn($, one.text, false)
+                  void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
+                }}
+              />
+              <Button
+                key="l-global"
+                label="Merken: Global"
+                onPress={() => {
+                  void saveLearn($, one.text, true)
+                  void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
+                }}
+              />
+              <Button
+                key="l-edit"
+                label="Bearbeiten"
+                onPress={() => {
+                  void $.prompt.fill({ text: `Formuliere diese Regel kurz und allgemein für CLAUDE.md: ${one.text}`, mode: 'replace' })
+                  void update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))
+                }}
+              />
+              <Button
+                key="l-skip"
+                dimColor
+                label="Verwerfen"
+                onPress={() => update($, learn, (l: Learn[]) => l.filter(x => x.id !== one.id))}
+              />
+            </Box>
+          </Box>
         </Box>
       </Box>
     )
@@ -344,11 +368,30 @@ export const register: Register = on => {
     const ch = await read($, changed)
     const picked = await read($, sel)
     const text = await read($, diff)
+    // Usable cells across: the pane is narrow (about 60).
+    const W = Math.max(36, Math.min(100, (e.viewport?.columns ?? 60) - 2))
+    const PATH_W = W - 16 // room left of the right-aligned number column
+
+    const heading = (title: string, meta?: string) => (
+      <Text>
+        <Text bold>{title}</Text>
+        {meta ? <Text dimColor>{`  ${meta}`}</Text> : ''}
+      </Text>
+    )
+    // "+12  −3": the sign carries the meaning, color only adds to it.
+    const counts = (add: number, del: number) => (
+      <Box mono flexShrink={0}>
+        <Text>
+          <Text color="success">{padL(`+${add}`, 5)}</Text> <Text color="error">{padL(`−${del}`, 5)}</Text>
+        </Text>
+      </Box>
+    )
 
     if (picked) {
+      const c = ch.find(x => x.path === picked)
       return (
         <Box flexDirection="column" rowGap={1}>
-          <Box columnGap={2} flexWrap="wrap">
+          <Box columnGap={2} alignItems="center">
             <Button
               key="back"
               label="← Zurück"
@@ -357,17 +400,29 @@ export const register: Register = on => {
                 void update($, diff, () => '')
               }}
             />
-            <Text bold>{picked}</Text>
-          </Box>
-          <Box flexDirection="column">
-            {text.split('\n').map(l => (
-              <Text
-                color={l.startsWith('+') && !l.startsWith('+++') ? 'green' : l.startsWith('-') && !l.startsWith('---') ? 'red' : undefined}
-                dimColor={l.startsWith('@@') || l.startsWith('diff ') || l.startsWith('index ')}
-              >
-                {l}
+            <Box flexGrow={1} flexShrink={1}>
+              <Text bold wrap="truncate-end">
+                {shortPath(picked, W - (c ? 26 : 14))}
               </Text>
-            ))}
+            </Box>
+            {c && counts(c.add, c.del)}
+          </Box>
+          <Box mono flexDirection="column" overflowX="scroll">
+            {text.split('\n').map(l => {
+              const isMeta = /^(diff |index |--- |\+\+\+ |new file|deleted file)/.test(l)
+              const isHunk = l.startsWith('@@')
+              const isAdd = !isMeta && l.startsWith('+')
+              const isDel = !isMeta && l.startsWith('-')
+              return (
+                <Text
+                  color={isAdd ? 'success' : isDel ? 'error' : undefined}
+                  dimColor={isMeta || isHunk}
+                  bold={isHunk}
+                >
+                  {l === '' ? ' ' : l}
+                </Text>
+              )
+            })}
           </Box>
         </Box>
       )
@@ -378,73 +433,143 @@ export const register: Register = on => {
     const outside = list.length - inside.length
     const added = ch.reduce((n, c) => n + c.add, 0)
     const removed = ch.reduce((n, c) => n + c.del, 0)
+    const dot = g.lastIndexOf(' · ')
+    const [branch, count] = dot < 0 ? [g, ''] : [g.slice(0, dot), g.slice(dot + 3)]
+    const outLines = output === '' ? [] : output.split('\n')
+    const isWide = W >= 70
 
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box flexDirection="column">
-          <Text bold>Git</Text>
-          <Text>{g || 'noch nicht geladen'}</Text>
-        </Box>
-
-        <Box flexWrap="wrap" columnGap={2} rowGap={1}>
-          <Button key="refresh" label="Aktualisieren" onPress={() => { void refreshGit($) }} />
-          <Button key="chats" label="chats:status" onPress={() => { void run($, ['npm', 'run', 'chats:status'], 'web') }} />
-          <Button key="check" label="check" onPress={() => { void run($, ['npm', 'run', 'check'], 'web') }} />
-          <Button key="test" label="test" onPress={() => { void run($, ['npm', 'test'], 'web') }} />
-          <Button key="auto" label={`Auto-Check: ${auto ? 'AN' : 'aus'}`} onPress={() => update($, isAutoOn, v => !v)} />
-          <Button key="guard" label={`Regel-Wächter: ${guard ? 'AN' : 'aus'}`} onPress={() => update($, isGuardOn, v => !v)} />
-        </Box>
-        {busy && <Text dimColor>Befehl läuft…</Text>}
-        {output !== '' && <Text dimColor>{output}</Text>}
-
-        <Box flexDirection="column">
-          <Text bold>
-            Geändert im Projekt ({ch.length}) <Text color="green">+{added}</Text> <Text color="red">−{removed}</Text>
-          </Text>
-          {ch.length === 0 && <Text dimColor>Keine Änderungen.</Text>}
-          {ch.slice(0, 40).map(c => (
-            <Button
-              key={`c-${c.path}`}
-              label={`${c.code.padEnd(2)} ${c.path}   +${c.add} −${c.del}`}
-              onPress={() => { void showDiff($, c.path) }}
-            />
-          ))}
-          {ch.length > 40 && <Text dimColor>… und {ch.length - 40} weitere</Text>}
+          {heading('Git', count || undefined)}
+          <Box paddingLeft={2}>
+            <Text wrap="truncate-end">{branch || 'noch nicht geladen'}</Text>
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Patchnotes dieses Chats</Text>
-          {mine.length === 0 && <Text dimColor>Noch keine Change-Note (npm run change).</Text>}
-          {mine.map(n => (
-            <Box flexDirection="column">
-              <Text>
-                [{n.type}/{n.area}] {n.de}
-              </Text>
-              <Text dimColor>      {n.en}</Text>
+          <Box columnGap={2}>
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text dimColor>Schalter</Text>
             </Box>
-          ))}
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+              <Button key="auto" label={onOff('Auto-Check', auto)} onPress={() => update($, isAutoOn, v => !v)} />
+              <Button key="guard" label={onOff('Wächter', guard)} onPress={() => update($, isGuardOn, v => !v)} />
+            </Box>
+          </Box>
+          <Box columnGap={2}>
+            <Box width={LABEL_W} flexShrink={0}>
+              <Text dimColor>Aktion</Text>
+            </Box>
+            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+              <Button key="refresh" label="Aktualisieren" onPress={() => { void refreshGit($) }} />
+              <Button key="check" label="check" onPress={() => { void run($, ['npm', 'run', 'check'], 'web') }} />
+              <Button key="test" label="test" onPress={() => { void run($, ['npm', 'test'], 'web') }} />
+              <Button key="chats" label="chats:status" onPress={() => { void run($, ['npm', 'run', 'chats:status'], 'web') }} />
+            </Box>
+          </Box>
+        </Box>
+        {(busy || outLines.length > 0) && (
+          <Box flexDirection="column">
+            {heading('Ausgabe', busy ? '⏳ läuft…' : undefined)}
+            <Box mono flexDirection="column" paddingLeft={2} overflowX="scroll">
+              {outLines.map((l, i) => (
+                <Text dimColor={i > 0} bold={i === 0}>
+                  {l === '' ? ' ' : l}
+                </Text>
+              ))}
+            </Box>
+          </Box>
+        )}
+
+        <Box flexDirection="column">
+          {heading('Geändert', ch.length ? `${ch.length} Datei${ch.length === 1 ? '' : 'en'} · +${added} −${removed}` : undefined)}
+          <Box flexDirection="column" paddingLeft={2}>
+            {ch.length === 0 && <Text dimColor>keine Änderungen</Text>}
+            {ch.slice(0, 40).map(c => (
+              <Box columnGap={1}>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Button
+                    key={`c-${c.path}`}
+                    label={`${padR(c.code, 2)} ${shortPath(c.path, PATH_W)}`}
+                    onPress={() => { void showDiff($, c.path) }}
+                  />
+                </Box>
+                {counts(c.add, c.del)}
+              </Box>
+            ))}
+            {ch.length > 40 && <Text dimColor>… und {ch.length - 40} weitere</Text>}
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Von Claude in dieser Session angefasst</Text>
-          {inside.length === 0 && <Text dimColor>Noch nichts im Projekt.</Text>}
-          {inside.slice(0, 25).map(f => (
-            <Button
-              key={`f-${f.path}`}
-              label={`${f.edits > 0 ? '✎' : '·'} ${rel(f.path)}   ${f.edits > 0 ? `${f.edits}× geändert` : ''}${f.edits > 0 && f.reads > 0 ? ', ' : ''}${f.reads > 0 ? `${f.reads}× gelesen` : ''}`}
-              onPress={() => { void showDiff($, rel(f.path)) }}
-            />
-          ))}
-          {outside > 0 && <Text dimColor>+ {outside} Datei(en) außerhalb des Projekts (Scratch, Mods)</Text>}
+          {heading('Patchnotes', mine.length ? `${mine.length}` : undefined)}
+          <Box flexDirection="column" paddingLeft={2} rowGap={1}>
+            {mine.length === 0 && <Text dimColor>noch keine Change-Note · npm run change</Text>}
+            {mine.map(n => (
+              <Box flexDirection="column">
+                <Text>
+                  <Text dimColor>{`${n.type}/${n.area}  `}</Text>
+                  {n.de}
+                </Text>
+                {n.en !== '' && (
+                  <Box paddingLeft={2}>
+                    <Text dimColor>{n.en}</Text>
+                  </Box>
+                )}
+              </Box>
+            ))}
+          </Box>
         </Box>
 
         <Box flexDirection="column">
-          <Text bold>Projektkarte</Text>
-          {MAP.map(([p, d]) => (
-            <Text>
-              {p} <Text dimColor>{d}</Text>
-            </Text>
-          ))}
+          {heading('Angefasst', inside.length ? '✎ geändert · ◦ gelesen' : undefined)}
+          <Box flexDirection="column" paddingLeft={2}>
+            {inside.length === 0 && <Text dimColor>noch nichts im Projekt</Text>}
+            {inside.slice(0, 25).map(f => (
+              <Box columnGap={1}>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Button
+                    key={`f-${f.path}`}
+                    dimColor={f.edits === 0}
+                    label={`${f.edits > 0 ? '✎' : '◦'} ${shortPath(rel(f.path), PATH_W)}`}
+                    onPress={() => { void showDiff($, rel(f.path)) }}
+                  />
+                </Box>
+                <Box mono flexShrink={0}>
+                  <Text>
+                    {padL(f.edits > 0 ? `✎${f.edits}` : '', 5)} <Text dimColor>{padL(f.reads > 0 ? `◦${f.reads}` : '', 5)}</Text>
+                  </Text>
+                </Box>
+              </Box>
+            ))}
+            {outside > 0 && <Text dimColor>+ {outside} außerhalb (Scratch, Mods)</Text>}
+          </Box>
+        </Box>
+
+        <Box flexDirection="column">
+          {heading('Projektkarte')}
+          <Box flexDirection="column" paddingLeft={2}>
+            {MAP.map(([p, d]) =>
+              isWide ? (
+                <Box columnGap={2}>
+                  <Box mono width={36} flexShrink={0}>
+                    <Text wrap="truncate-end">{p}</Text>
+                  </Box>
+                  <Box flexShrink={1}>
+                    <Text dimColor>{d}</Text>
+                  </Box>
+                </Box>
+              ) : (
+                <Box flexDirection="column">
+                  <Text>{p}</Text>
+                  <Box paddingLeft={2}>
+                    <Text dimColor>{d}</Text>
+                  </Box>
+                </Box>
+              ),
+            )}
+          </Box>
         </Box>
       </Box>
     )
