@@ -144,6 +144,7 @@ export const register: Register = on => {
     await $.command.register({ name: 'nemo-guard', description: 'Regel-Wächter (CLAUDE.md) ein/aus' })
     await refreshGit($)
     await refreshNotes($)
+    void $.ui.open({ id: PANE, title: 'Nemo' })
     return next(e)
   })
 

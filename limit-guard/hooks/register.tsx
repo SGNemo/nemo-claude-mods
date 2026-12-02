@@ -186,7 +186,6 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || (await read($, isHidden))) return next(e)
     const u = await $.session.usage()
-    if (u.rateLimits.length === 0 && u.context.percent === undefined) return next(e)
     const now = await $.clock.now()
     const { Box, Text } = $.ui.resolve(e)
 
@@ -206,7 +205,9 @@ export const register: Register = on => {
       : ''
     const ctxTxt =
       u.context.percent !== undefined ? `Kontext ${Math.round(u.context.percent)}%` : ''
-    const line = [...parts.map(p => p.s), ctxTxt, cacheTxt].filter(Boolean).join(' · ')
+    const line =
+      [...parts.map(p => p.s), ctxTxt, cacheTxt].filter(Boolean).join(' · ') ||
+      'Limit-Guard: warte auf die erste Messung'
 
     const open = await read($, isOpen)
     const trim = await read($, isTrimOn)
