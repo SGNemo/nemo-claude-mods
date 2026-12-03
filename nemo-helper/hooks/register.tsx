@@ -89,6 +89,24 @@ function violation(path: string, text: string): string | undefined {
   return undefined
 }
 
+// Runs a program by name. The desktop app starts without the user's shell PATH, so `npm` and `node`
+// may be missing (ENOENT): then run the same command through the login shell (macOS/Linux),
+// and as a last try through cmd.exe (Windows, where npm is npm.cmd).
+const quote = (a: string) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)
+async function spawn($: any, argv: string[], init?: { cwd?: string; timeoutMs?: number }) {
+  try {
+    return await $.process.run(argv, init)
+  } catch (x) {
+    if (!/ENOENT|not found|cannot find/i.test(String((x as Error)?.message ?? x))) throw x
+  }
+  const line = argv.map(quote).join(' ')
+  try {
+    return await $.process.run(['/bin/sh', '-c', 'exec "${SHELL:-/bin/sh}" -lic "$1"', 'sh', line], init)
+  } catch {
+    return await $.process.run(['cmd.exe', '/d', '/s', '/c', argv.join(' ')], init)
+  }
+}
+
 async function track($: any, path: string, kind: 'r' | 'e') {
   await update($, files, (list: Touched[]) => {
     const one = list.find(f => f.path === path) ?? { path, reads: 0, edits: 0 }
@@ -123,8 +141,7 @@ async function showDiff($: any, path: string) {
   const r = await $.process.run(['git', 'diff', 'HEAD', '--', path]).catch(() => undefined)
   text = String(r?.stdout ?? '')
   if (!text.trim()) {
-    const f = await $.process
-      .run(['node', '-e', "const fs=require('fs');try{console.log(fs.readFileSync(process.argv[1],'utf8').split('\\n').slice(0,60).map(x=>'+'+x).join('\\n'))}catch(e){console.log('(keine Vorschau)')}", path])
+    const f = await spawn($, ['node', '-e', "const fs=require('fs');try{console.log(fs.readFileSync(process.argv[1],'utf8').split('\\n').slice(0,60).map(x=>'+'+x).join('\\n'))}catch(e){console.log('(keine Vorschau)')}", path])
       .catch(() => undefined)
     text = `Neue oder unveränderte Datei, Anfang:\n${String(f?.stdout ?? '(keine Vorschau)')}`
   }
@@ -142,8 +159,7 @@ async function saveLearn($: any, text: string, isGlobal: boolean) {
     "let s='';try{s=fs.readFileSync(p,'utf8')}catch{};" +
     "if(!/^## Learned rules/m.test(s)) s=s.replace(/\\s*$/,'')+'\\n\\n## Learned rules\\n';" +
     "s=s.replace(/\\s*$/,'\\n')+'- '+t+'\\n';fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,s)"
-  const r = await $.process
-    .run(['node', '-e', script, isGlobal ? 'GLOBAL' : 'CLAUDE.md', text])
+  const r = await spawn($, ['node', '-e', script, isGlobal ? 'GLOBAL' : 'CLAUDE.md', text])
     .catch((x: Error) => ({ exitCode: -1, stderr: x.message }))
   $.ui.toast(r.exitCode === 0 ? `Gespeichert in ${isGlobal ? '~/.claude/CLAUDE.md' : './CLAUDE.md'}` : 'Speichern fehlgeschlagen')
 }
@@ -213,10 +229,14 @@ async function run($: any, argv: string[], cwd?: string, label?: string): Promis
   if (await read($, isBusy)) return false
   await update($, isBusy, () => true)
   await update($, out, () => `$ ${argv.join(' ')}\n…läuft`)
-  const r = await $.process
-    .run(argv, { cwd, timeoutMs: 600_000 })
+  const r = await spawn($, argv, { cwd, timeoutMs: 600_000 })
     .catch((x: Error) => ({ exitCode: -1, stdout: '', stderr: x.message }))
-  const text = `${r.stdout}\n${r.stderr}`.trim().split('\n').slice(-25).join('\n')
+  const text = `${r.stdout}\n${r.stderr}`
+    .trim()
+    .split('\n')
+    .filter((l: string) => !/no job control in this shell|cannot set terminal process group|Inappropriate ioctl/.test(l))
+    .slice(-25)
+    .join('\n')
   await update($, out, () => `$ ${argv.join(' ')}  → exit ${r.exitCode}\n${text}`)
   await update($, isBusy, () => false)
   await refreshGit($)
@@ -310,15 +330,17 @@ export const register: Register = on => {
     const one = list[0]
     if (!one || e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
+    // Native buttons are taller than a text line off the terminal: rows need air between them.
+    const gapY = e.surface === 'terminal' ? 0 : 'sm'
     return (
       <Box flexDirection="column" paddingLeft={PAD}>
         <Box columnGap={2}>
           <Box width={LABEL_W} flexShrink={0}>
             <Text dimColor>Regel?</Text>
           </Box>
-          <Box flexDirection="column" flexShrink={1}>
+          <Box flexDirection="column" rowGap={gapY} flexShrink={1}>
             <Text maxLines={2}>„{one.text}“</Text>
-            <Box flexWrap="wrap" columnGap={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY}>
               <Button
                 key="l-here"
                 label="Merken: Projekt"
@@ -358,6 +380,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
+    // Native buttons are taller than a text line off the terminal: rows need air between them.
+    const gapY = e.surface === 'terminal' ? 0 : 'sm'
     const g = await read($, git)
     const list = await read($, files)
     const output = await read($, out)
@@ -447,21 +471,21 @@ export const register: Register = on => {
           </Box>
         </Box>
 
-        <Box flexDirection="column">
-          <Box columnGap={2}>
+        <Box flexDirection="column" rowGap={gapY}>
+          <Box columnGap={2} alignItems="center">
             <Box width={LABEL_W} flexShrink={0}>
               <Text dimColor>Schalter</Text>
             </Box>
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY} flexShrink={1}>
               <Button key="auto" label={onOff('Auto-Check', auto)} onPress={() => update($, isAutoOn, v => !v)} />
               <Button key="guard" label={onOff('Wächter', guard)} onPress={() => update($, isGuardOn, v => !v)} />
             </Box>
           </Box>
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             <Box width={LABEL_W} flexShrink={0}>
               <Text dimColor>Aktion</Text>
             </Box>
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY} flexShrink={1}>
               <Button key="refresh" label="Aktualisieren" onPress={() => { void refreshGit($) }} />
               <Button key="check" label="check" onPress={() => { void run($, ['npm', 'run', 'check'], 'web') }} />
               <Button key="test" label="test" onPress={() => { void run($, ['npm', 'test'], 'web') }} />
