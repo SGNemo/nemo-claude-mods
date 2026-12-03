@@ -143,7 +143,9 @@ export const register: Register = on => {
     const nowEff = await read($, effortNow)
     const hot = await read($, limitPct)
     const capped = save && hot >= SAVE_AT
-    const shown = [nowEff ? glue(`jetzt ${LABEL[nowEff] ?? nowEff}`) : '', capped ? glue(`⇣ Spar ${Math.round(hot)}%`) : '']
+    // Show what the next request gets: the stored value lags until the next step after the limit moved.
+    const coming = capped ? lower(pick || nowEff || undefined, hot >= SAVE_HARD ? 'low' : 'medium') : pick || nowEff
+    const shown = [coming ? glue(`${capped ? "nächster" : "jetzt"} ${LABEL[coming] ?? coming}`) : '', capped ? glue(`⇣ Spar ${Math.round(hot)}%`) : '']
       .filter(Boolean)
       .join(' · ')
 
@@ -165,7 +167,7 @@ export const register: Register = on => {
             <Button key="e-high" label={pickLabel(pick === 'high', 'hoch')} onPress={() => update($, effortPick, () => 'high')} />
           </Box>
           <Box flexWrap="wrap" columnGap={1} rowGap={gapY}>
-            <Button key="save" label={onOff('Spar', save)} onPress={() => update($, isSaveMode, v => !v)} />
+            <Button key="save" label={onOff('Limit-Sparen', save)} onPress={() => update($, isSaveMode, v => !v)} />
             <Button key="steps" label={onOff('Vorschläge', stepsOn)} onPress={() => update($, isStepsOn, v => !v)} />
           </Box>
         </Box>
