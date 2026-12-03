@@ -237,12 +237,17 @@ async function run($: any, argv: string[], cwd?: string, label?: string): Promis
     .filter((l: string) => !/no job control in this shell|cannot set terminal process group|Inappropriate ioctl/.test(l))
     .slice(-25)
     .join('\n')
-  await update($, out, () => `$ ${argv.join(' ')}  → exit ${r.exitCode}\n${text}`)
+  // Type files or packages not found = node_modules missing (fresh branch or worktree), not a code error.
+  const noDeps = r.exitCode !== 0 && /TS2688|Cannot find module '[^./]|Cannot find package/.test(text)
+  const hint = noDeps ? 'Hinweis: Abhängigkeiten fehlen (frischer Branch/Worktree?) → Knopf „npm ci“, dann erneut.\n' : ''
+  await update($, out, () => `$ ${argv.join(' ')}  → exit ${r.exitCode}\n${hint}${text}`)
   await update($, isBusy, () => false)
   await refreshGit($)
   if (label) {
     const last = text.split('\n').filter(Boolean).slice(-1)[0] ?? ''
-    $.ui.toast(r.exitCode === 0 ? `✓ ${label} ok` : `✗ ${label} fehlgeschlagen: ${last.slice(0, 80)}`)
+    $.ui.toast(
+      r.exitCode === 0 ? `✓ ${label} ok` : noDeps ? `✗ ${label}: Abhängigkeiten fehlen, erst „npm ci“` : `✗ ${label} fehlgeschlagen: ${last.slice(0, 80)}`,
+    )
   }
   return r.exitCode === 0
 }
@@ -490,6 +495,7 @@ export const register: Register = on => {
               <Button key="check" label="check" onPress={() => { void run($, ['npm', 'run', 'check'], 'web') }} />
               <Button key="test" label="test" onPress={() => { void run($, ['npm', 'test'], 'web') }} />
               <Button key="chats" label="chats:status" onPress={() => { void run($, ['npm', 'run', 'chats:status'], 'web') }} />
+              <Button key="ci" dimColor label="npm ci" onPress={() => { void run($, ['npm', 'ci'], 'web', 'npm ci') }} />
             </Box>
           </Box>
         </Box>
