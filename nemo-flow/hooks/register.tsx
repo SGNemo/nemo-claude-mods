@@ -123,6 +123,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
+    // Native buttons are taller than a text line off the terminal: rows need air between them.
+    const gapY = e.surface === 'terminal' ? 0 : 'sm'
     const list = await read($, todos)
     const tips = await read($, steps)
     const stepsOn = await read($, isStepsOn)
@@ -134,7 +136,8 @@ export const register: Register = on => {
     const cur = list.find(t => t.status === 'in_progress')
     const hasPlan = list.length > 0 && done < list.length
     const pct = list.length ? Math.round((done / list.length) * 100) : 0
-    const barText = '█'.repeat(Math.round(pct / 10)) + '░'.repeat(10 - Math.round(pct / 10))
+    // Box-drawing lines stay one line high in every face (block glyphs overrun the line on desktop).
+    const barText = '━'.repeat(Math.round(pct / 10)) + '─'.repeat(10 - Math.round(pct / 10))
 
     const pick = await read($, effortPick)
     const nowEff = await read($, effortNow)
@@ -151,17 +154,17 @@ export const register: Register = on => {
     )
 
     const effortRow = (
-      <Box columnGap={2}>
+      <Box columnGap={2} alignItems="center">
         {label('Aufwand')}
-        <Box flexWrap="wrap" columnGap={3} flexShrink={1}>
+        <Box flexWrap="wrap" columnGap={3} rowGap={gapY} flexShrink={1}>
           {shown !== '' && <Text bold={capped}>{shown}</Text>}
-          <Box flexWrap="wrap" columnGap={1}>
+          <Box flexWrap="wrap" columnGap={1} rowGap={gapY}>
             <Button key="e-auto" label={pickLabel(pick === '', 'Standard')} onPress={() => update($, effortPick, () => '')} />
             <Button key="e-low" label={pickLabel(pick === 'low', 'niedrig')} onPress={() => update($, effortPick, () => 'low')} />
             <Button key="e-med" label={pickLabel(pick === 'medium', 'mittel')} onPress={() => update($, effortPick, () => 'medium')} />
             <Button key="e-high" label={pickLabel(pick === 'high', 'hoch')} onPress={() => update($, effortPick, () => 'high')} />
           </Box>
-          <Box flexWrap="wrap" columnGap={1}>
+          <Box flexWrap="wrap" columnGap={1} rowGap={gapY}>
             <Button key="save" label={onOff('Spar', save)} onPress={() => update($, isSaveMode, v => !v)} />
             <Button key="steps" label={onOff('Vorschläge', stepsOn)} onPress={() => update($, isStepsOn, v => !v)} />
           </Box>
@@ -170,10 +173,10 @@ export const register: Register = on => {
     )
 
     return (
-      <Box flexDirection="column" paddingLeft={PAD}>
+      <Box flexDirection="column" paddingLeft={PAD} rowGap={gapY}>
         {effortRow}
         {hasPlan && (
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             {label('Plan')}
             <Box flexGrow={1} flexShrink={1}>
               <Text>
@@ -199,9 +202,9 @@ export const register: Register = on => {
           </Box>
         )}
         {tips.length > 0 && (
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             {label('Weiter')}
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY} flexShrink={1}>
               {tips.map((s, i) => (
                 <Button
                   key={`s${i}`}
