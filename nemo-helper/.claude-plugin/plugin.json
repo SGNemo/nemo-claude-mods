@@ -1,1 +1,1 @@
-{ "name": "nemo-helper", "version": "0.2.0", "description": "Projekt-Helfer für Nemo: Projekt-Pane (Git, Session-Dateien, Karte, Befehle) und Regel-Wächter aus CLAUDE.md.", "types": "./types/index.d.ts" }
+{ "name": "nemo-helper", "version": "0.2.1", "description": "Projekt-Helfer für Nemo: Projekt-Pane (Git, Session-Dateien, Karte, Befehle) und Regel-Wächter aus CLAUDE.md.", "types": "./types/index.d.ts" }

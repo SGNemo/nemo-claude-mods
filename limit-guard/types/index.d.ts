@@ -9,8 +9,10 @@ export type Turn = {
   prompt: string
   isSystem: boolean
   ms: number
-  tokens: { input: number; output: number; read: number; write: number } | null
+  tokens: { input: number; output: number; read: number; write: number; w1h?: number } | null
   tools: ToolStat[]
+  model?: string
+  steps?: number
 }
 
 declare module 'claude-code' {
@@ -21,6 +23,7 @@ declare module 'claude-code' {
       isTrimOn: boolean
       isOpen: boolean
       isKeepAsk: boolean
+      isKeepAuto: boolean
       isAutoCompact: boolean
       saved: number
       view: number
