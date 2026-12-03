@@ -21,7 +21,7 @@ Then `/reload-plugins`. Check a plugin with `claude plugin validate <folder>`.
 
 ## Notes
 
-- `limit-guard` includes its own cache keep-warm (off by default, confirm first, capped pings, stops when the cache is cold). It does not need cache-tax.
+- `limit-guard` includes its own cache keep-warm, on by default: after every turn it keeps the prompt cache warm for 2 h with at most 12 small pings per pause, and stops when the cache is already cold. Switch: "Cache halten" in the band. Do not run it together with cache-tax.
 - `nemo-helper` asks before saving a learned rule to CLAUDE.md (project or global), never writes on its own, and blocks secrets, secret files and risky delete commands (first attempt is refused with an explanation, an identical repeat goes through).
 - Not rebuilt: cc-intelligent-ui (typeset answers need an external binary and image support).
 - Only locally validated, not yet confirmed to load in every Claude Code build: the band and the `/nemo` pane need the hooks module of the plugin to run. The `nemo-*` file commands work without it.

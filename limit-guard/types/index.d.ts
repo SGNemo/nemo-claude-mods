@@ -23,6 +23,7 @@ declare module 'claude-code' {
       isTrimOn: boolean
       isOpen: boolean
       isKeepAsk: boolean
+      isKeepAuto: boolean
       isAutoCompact: boolean
       saved: number
       view: number

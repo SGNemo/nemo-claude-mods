@@ -12,6 +12,8 @@ const isTrimOn = atom({ plugin: 'limit-guard', key: 'isTrimOn' } as const, true)
 const isAutoCompact = atom({ plugin: 'limit-guard', key: 'isAutoCompact' } as const, false)
 const isOpen = atom({ plugin: 'limit-guard', key: 'isOpen' } as const, false)
 const isKeepAsk = atom({ plugin: 'limit-guard', key: 'isKeepAsk' } as const, false)
+// On by default: after every turn the cache is kept warm for KEEP_AUTO, at most PING_CAP pings per pause.
+const isKeepAuto = atom({ plugin: 'limit-guard', key: 'isKeepAuto' } as const, true)
 const saved = atom({ plugin: 'limit-guard', key: 'saved' } as const, 0)
 const view = atom({ plugin: 'limit-guard', key: 'view' } as const, 0)
 const keepUntil = atom({ plugin: 'limit-guard', key: 'keepUntil' } as const, 0)
@@ -23,6 +25,7 @@ const KEEP_TAIL = 6_000
 const AUTO_AT = 80 // context percent
 const NO_GUARD = /\.(pdf|png|jpe?g|gif|webp|ipynb)$/i
 const PING_CAP = 12
+const KEEP_AUTO = 2 * 3_600_000 // keep warm this long after the last turn
 const PING_PROMPT = 'Antworte nur mit dem Wort ok. Keine Tools, kein Nachdenken.'
 
 const HOUR = 3_600_000
@@ -136,7 +139,7 @@ async function armKeep($: any) {
 async function tickKeep($: any) {
   const until = await read($, keepUntil)
   const now = await $.clock.now()
-  if (until <= now) return stopKeep($, 'Zeit abgelaufen')
+  if (until <= now) return stopKeep($) // the window after the last turn ran out: no toast
   if (isRunning) {
     keepTimer = $.clock.after(30_000, () => {
       void tickKeep($)
@@ -369,6 +372,11 @@ export const register: Register = on => {
     await update($, turns, list =>
       [...list, { ...t, n: (list.at(-1)?.n ?? 0) + 1 }].slice(-100),
     )
+    if (await read($, isKeepAuto)) {
+      const at = await $.clock.now()
+      await update($, keepUntil, () => at + KEEP_AUTO)
+      await update($, pings, () => 0)
+    }
     void armKeep($)
     return next(e)
   })
@@ -423,6 +431,8 @@ export const register: Register = on => {
     const u = await $.session.usage()
     const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
+    // Native buttons are taller than a text line off the terminal: rows need air between them.
+    const gapY = e.surface === 'terminal' ? 0 : 'sm'
     const isNarrow = e.props.bodyColumns < 72
 
     const parts = u.rateLimits.map(r => {
@@ -450,12 +460,11 @@ export const register: Register = on => {
     const open = await read($, isOpen)
     const trim = await read($, isTrimOn)
     const auto = await read($, isAutoCompact)
-    const ask = await read($, isKeepAsk)
-    const nPings = await read($, pings)
+    const keepAuto = await read($, isKeepAuto)
 
     return (
-      <Box flexDirection="column" paddingLeft={PAD}>
-        <Box columnGap={2}>
+      <Box flexDirection="column" paddingLeft={PAD} rowGap={gapY}>
+        <Box columnGap={2} alignItems="center">
           <Box width={LABEL_W} flexShrink={0}>
             <Text dimColor>Limit</Text>
           </Box>
@@ -473,66 +482,43 @@ export const register: Register = on => {
           />
         </Box>
         {open && (
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             <Box width={LABEL_W} flexShrink={0}>
               <Text dimColor>Schalter</Text>
             </Box>
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY} flexShrink={1}>
               <Button key="trim" label={onOff('Kürzen', trim)} onPress={() => update($, isTrimOn, v => !v)} />
               <Button
                 key="auto"
                 label={onOff(`Auto-Compact ${AUTO_AT}%`, auto)}
                 onPress={() => update($, isAutoCompact, v => !v)}
               />
-              {keepOn ? (
-                <Button
-                  key="keepoff"
-                  label={`Cache halten AN · ${fmt(until - now)} · ${nPings}/${PING_CAP}`}
-                  onPress={() => stopKeep($)}
-                />
-              ) : (
-                <Button key="keep" label={onOff('Cache halten', false)} onPress={() => update($, isKeepAsk, () => true)} />
-              )}
-            </Box>
-          </Box>
-        )}
-        {open && !keepOn && ask && (
-          <Box columnGap={2}>
-            <Box width={LABEL_W} flexShrink={0}>
-              <Text bold>Sicher?</Text>
-            </Box>
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
-              <Text bold>{glue(`⚠ bis ${PING_CAP} Pings,`)} {glue('kosten Tokens')}</Text>
               <Button
-                key="keep90"
-                label="Ja, 90 Min"
+                key="keep"
+                label={keepAuto ? `Cache halten AN${keepOn ? ` · ${fmt(until - now)}` : ''}` : 'Cache halten aus'}
                 onPress={() => {
-                  void update($, pings, () => 0)
-                  void update($, keepUntil, () => now + 90 * 60_000)
-                  void update($, isKeepAsk, () => false)
-                  void armKeep($)
+                  if (keepAuto) {
+                    void stopKeep($)
+                    void update($, isKeepAuto, () => false)
+                    return
+                  }
+                  void (async () => {
+                    await update($, isKeepAuto, () => true)
+                    await update($, pings, () => 0)
+                    await update($, keepUntil, () => now + KEEP_AUTO)
+                    await armKeep($)
+                  })()
                 }}
               />
-              <Button
-                key="keep3h"
-                label="Ja, 3 Std"
-                onPress={() => {
-                  void update($, pings, () => 0)
-                  void update($, keepUntil, () => now + 3 * HOUR)
-                  void update($, isKeepAsk, () => false)
-                  void armKeep($)
-                }}
-              />
-              <Button key="keepno" dimColor label="Abbrechen" onPress={() => update($, isKeepAsk, () => false)} />
             </Box>
           </Box>
         )}
         {open && (
-          <Box columnGap={2}>
+          <Box columnGap={2} alignItems="center">
             <Box width={LABEL_W} flexShrink={0}>
               <Text dimColor>Aktion</Text>
             </Box>
-            <Box flexWrap="wrap" columnGap={1} flexShrink={1}>
+            <Box flexWrap="wrap" columnGap={1} rowGap={gapY} flexShrink={1}>
               <Button
                 key="compact"
                 label="Kompaktieren"
