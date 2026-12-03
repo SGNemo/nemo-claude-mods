@@ -17,7 +17,7 @@ Claude Code plugins for the Nemo project (`schweizer-taschenmesser`). Marketplac
 /plugin install nemo-flow@nemo-mods
 ```
 
-Then `/reload-plugins`. Check a plugin with `claude plugin validate <folder>`.
+Then `/reload-plugins`. Check a plugin with `dev/check.sh <folder>` (validate, types, ASCII render test). Notes for chats that work on the mods: [CLAUDE.md](CLAUDE.md).
 
 ## Notes
 
