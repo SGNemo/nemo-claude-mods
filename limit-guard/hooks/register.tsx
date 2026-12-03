@@ -53,10 +53,46 @@ const padL = (s: string, n: number) => (s.length >= n ? s : ' '.repeat(n - s.len
 const cut = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, Math.max(1, n - 1))}…`)
 const pctOf = (part: number, all: number) => (all > 0 ? Math.round((part / all) * 100) : 0)
 const toolName = (n: string) => n.replace(/^mcp__(.+?)__/, '$1:')
-// A bar of fixed width, readable without color: filled █, empty ░ (terminal only).
-function meter(pct: number, w = 10): string {
-  const f = Math.max(0, Math.min(w, Math.round((pct / 100) * w)))
-  return '█'.repeat(f) + '░'.repeat(w - f)
+// Bar cells filled for a percent, of a fixed width of 10.
+const fill = (pct: number) => Math.max(0, Math.min(10, Math.round(pct / 10)))
+
+// What a run's dollars went to, split by the API's price ratios (input = 1):
+// output 5, cache read 0.1 (0.05 on the 5.5/5.2 generation), cache write 1.25 for 5 min, 2 for 1 h.
+// A write with no lifetime counts as 1 h (Claude Code's default). The split shares the run's own usd.
+type CostSplit = { read: number; write: number; input: number; output: number }
+const KINDS: [keyof CostSplit, string][] = [
+  ['read', 'Cache lesen'],
+  ['write', 'Cache schreiben'],
+  ['output', 'Ausgabe + Denken'],
+  ['input', 'Eingabe neu'],
+]
+function costSplit(t: Turn): CostSplit | undefined {
+  const k = t.tokens
+  if (!k) return undefined
+  const readF = /(opus|sonnet)-5-5|(fable|mythos)-5-2/.test(t.model ?? '') ? 0.05 : 0.1
+  const w1h = k.w1h ?? k.write
+  const w = {
+    read: k.read * readF,
+    write: w1h * 2 + Math.max(0, k.write - w1h) * 1.25,
+    input: k.input,
+    output: k.output * 5,
+  }
+  const sum = w.read + w.write + w.input + w.output
+  if (!(sum > 0)) return undefined
+  return {
+    read: (t.usd * w.read) / sum,
+    write: (t.usd * w.write) / sum,
+    input: (t.usd * w.input) / sum,
+    output: (t.usd * w.output) / sum,
+  }
+}
+function addSplit(list: Turn[]): CostSplit {
+  const out: CostSplit = { read: 0, write: 0, input: 0, output: 0 }
+  for (const t of list) {
+    const c = costSplit(t)
+    if (c) for (const [key] of KINDS) out[key] += c[key]
+  }
+  return out
 }
 
 // Where the window lands at reset if the pace so far holds, and when it hits 100%.
@@ -128,6 +164,21 @@ function tipsFor(
   ctx: number,
 ): string[] {
   const out: string[] = []
+  const split = addSplit(list)
+  const splitSum = split.read + split.write + split.input + split.output
+  if (splitSum > 0.2) {
+    const steps = list.reduce((n, t) => n + (t.steps ?? 0), 0)
+    if (split.read / splitSum > 0.4)
+      out.push(
+        `${pctOf(split.read, splitSum)}% der Kosten: Kontext erneut lesen${steps ? ` (${steps} Schritte)` : ''}. Jeder Schritt liest alles: neue Session pro Paket, früher /compact.`,
+      )
+    if (split.write / splitSum > 0.35)
+      out.push(
+        `${pctOf(split.write, splitSum)}% der Kosten: Cache schreiben (40× teurer als lesen). Große Werkzeug-Ausgaben, Kompaktieren, Pausen über 1 h und Modellwechsel schreiben neu.`,
+      )
+    if (split.output / splitSum > 0.3)
+      out.push(`${pctOf(split.output, splitSum)}% der Kosten: Ausgabe und Denken. Niedrigerer Aufwand oder Sonnet für Routine.`)
+  }
   const sys = list.filter(t => t.isSystem)
   if (sys.length >= 3) {
     const cost = sys.reduce((n, t) => n + t.usd, 0)
@@ -139,7 +190,7 @@ function tipsFor(
   if (cold.length > 0) {
     const w = cold.reduce((n, t) => n + (t.tokens?.write ?? 0), 0)
     out.push(
-      `${cold.length}× Cache neu geschrieben (~${kt(w)} Tokens), meist nach über 5 Min Pause. Fragen bündeln oder Cache halten.`,
+      `${cold.length}× über 60k Tokens in den Cache geschrieben (zusammen ~${kt(w)}): kalter Cache, Kompaktieren oder große Ausgaben.`,
     )
   }
   const top = [...list].sort((a, b) => b.usd - a.usd)[0]
@@ -170,6 +221,8 @@ function tipsFor(
 
 export const register: Register = on => {
   let lastUsd = 0
+  let startUsd: number | undefined // session cost when the running prompt started
+  let steps = 0
   let label = ''
   let prompt = ''
   let isSystem = false
@@ -185,9 +238,18 @@ export const register: Register = on => {
     prompt = isSystem ? flat.slice(0, 300) : e.text.slice(0, 1200)
     cur = new Map()
     isRunning = true
-    ctxFrom = Math.round((await $.session.usage()).context.percent ?? 0)
+    steps = 0
+    const u0 = await $.session.usage()
+    ctxFrom = Math.round(u0.context.percent ?? 0)
+    startUsd = u0.cost?.usd
     $.ui.invalidate('ui.render')
     return next(e)
+  })
+
+  // Count the model requests of a turn: each one reads the whole context again.
+  on('turn.step', async function* ($, e, next) {
+    steps += 1
+    return yield* next(e)
   })
 
   // Count what each tool brings back into the context.
@@ -277,7 +339,8 @@ export const register: Register = on => {
       .sort((a, b) => b.chars - a.chars)
     const t: Turn = {
       n: 0,
-      usd: Math.max(0, now - lastUsd),
+      // From the cost when the prompt started; a run seen without its start (after a reload) falls back.
+      usd: startUsd !== undefined ? Math.max(0, now - startUsd) : lastUsd > 0 ? Math.max(0, now - lastUsd) : 0,
       ctxFrom,
       ctx: Math.round(u.context.percent ?? 0),
       label: label || '(ohne Text)',
@@ -290,11 +353,15 @@ export const register: Register = on => {
             output: tu.output_tokens,
             read: tu.cache_read_input_tokens,
             write: tu.cache_creation_input_tokens,
+            w1h: tu.ephemeral_1h_input_tokens,
           }
         : null,
       tools,
+      model: tu?.model,
+      steps,
     }
     lastUsd = now
+    startUsd = undefined
     if ((await read($, isAutoCompact)) && (u.context.percent ?? 0) >= AUTO_AT) {
       $.ui.toast(`Kontext ${Math.round(u.context.percent ?? 0)}% – kompaktiere automatisch…`)
       await $.session.compact({ instructions: 'Keep: goal, decisions, open tasks, file paths touched.' })
@@ -497,9 +564,10 @@ export const register: Register = on => {
     const sel = await read($, view)
     const room = Math.max(8, (e.viewport?.rows ?? 30) - 4)
     const savedChars = await read($, saved)
-    // Usable cells across: the pane is narrow (about 60), keep tables inside it.
-    const W = Math.max(36, Math.min(90, (e.viewport?.columns ?? 60) - 2))
-    const NAME_W = Math.max(10, Math.min(24, W - 30))
+    // Cells across inside the pane (bodyColumns), not the whole window: tables must fit it.
+    const W = Math.max(34, Math.min(90, (e.props.bodyColumns ?? e.viewport?.columns ?? 60) - 4))
+    // Name column of the tables; numbers stand left of it so a narrow pane only cuts names.
+    const NAME_W = Math.max(8, W - 28)
 
     const heading = (title: string, meta?: string) => (
       <Text>
@@ -507,18 +575,31 @@ export const register: Register = on => {
         {meta ? <Text dimColor>{`  ${meta}`}</Text> : ''}
       </Text>
     )
-    // Block glyphs overrun the line in the desktop's monospaced face: draw the bar as two boxes
-    // there (track + fill, 10 cells), as █/░ text on the terminal. The percent next to it carries the value.
-    const isTerm = e.surface === 'terminal'
-    const bar = (pct: number, isHot = false) => {
-      const f = Math.max(0, Math.min(10, Math.round(pct / 10)))
-      return isTerm ? (
-        <Text>{meter(pct)}</Text>
-      ) : (
-        <Box width={10} height={1} flexShrink={0} backgroundColor="subtle">
-          {f > 0 && <Box width={f} height={1} backgroundColor={isHot ? 'warning' : 'suggestion'} />}
+    // Bar of 10 cells: heavy line for the share, light line for the rest (box-drawing glyphs, one line high
+    // in every monospaced face). Readable without color; the color only adds to it.
+    const bar = (pct: number, isHot = false) => (
+      <Text>
+        <Text color={isHot ? 'warning' : 'suggestion'}>{'━'.repeat(fill(pct))}</Text>
+        <Text dimColor>{'─'.repeat(10 - fill(pct))}</Text>
+      </Text>
+    )
+    // One table row: bar, right-aligned numbers, then the name (cut first when the pane is narrow).
+    const row = (pct: number, nums: string, name: string, isDim = false) => (
+      <Text wrap="truncate-end">
+        {bar(pct)} {nums} <Text dimColor={isDim}>{cut(name, NAME_W)}</Text>
+      </Text>
+    )
+    const bullet = (x: string) => (
+      <Box columnGap={1} alignItems="flex-start">
+        <Text dimColor>•</Text>
+        <Box flexShrink={1}>
+          <Text dimColor>{x}</Text>
         </Box>
-      )
+      </Box>
+    )
+    const splitRows = (c: CostSplit) => {
+      const sum = c.read + c.write + c.input + c.output
+      return KINDS.map(([key, name]) => row(pctOf(c[key], sum), `${padL(usd(c[key]), 7)} ${padL(`${pctOf(c[key], sum)}%`, 4)}`, name))
     }
 
     // ---- detail of one run ----
@@ -526,24 +607,27 @@ export const register: Register = on => {
     if (t) {
       const sum = t.tools.reduce((n, x) => n + x.chars, 0)
       const delta = t.ctx - t.ctxFrom
+      const split = costSplit(t)
       const kv: [string, string][] = [
         ['Kontext', `${t.ctxFrom}% → ${t.ctx}% (${delta >= 0 ? '+' : ''}${delta})`],
         ['Dauer', `${Math.round(t.ms / 1000)} s`],
       ]
+      if (t.steps) kv.push(['Schritte', `${t.steps} · Ø ${usd(t.usd / t.steps)}`])
+      if (t.model) kv.push(['Modell', t.model])
       if (t.tokens) {
         kv.push(
+          ['Cache gel.', kt(t.tokens.read)],
+          ['Cache neu', `${kt(t.tokens.write)}${t.tokens.w1h !== undefined ? ` (1 h: ${kt(t.tokens.w1h)})` : ''}`],
           ['Eingabe', kt(t.tokens.input)],
           ['Ausgabe', kt(t.tokens.output)],
-          ['Cache gel.', kt(t.tokens.read)],
-          ['Cache neu', kt(t.tokens.write)],
         )
       }
       const notesFor: string[] = []
       if ((t.tokens?.write ?? 0) > 60_000)
-        notesFor.push(`~${kt(t.tokens?.write ?? 0)} Tokens neu in den Cache: Cache war kalt (Pause oder Modellwechsel).`)
+        notesFor.push(`~${kt(t.tokens?.write ?? 0)} Tokens in den Cache geschrieben: kalter Cache, Kompaktieren oder große Ausgaben.`)
+      if (t.steps && t.steps >= 30) notesFor.push(`${t.steps} Schritte: jeder liest den ganzen Kontext erneut.`)
       if (t.isSystem) notesFor.push('Lauf nur wegen einer Meldung. Viele davon: weniger Agenten.')
       if (sum / 4 > 20_000) notesFor.push('Große Werkzeug-Ergebnisse: gezielter suchen, Ausgaben begrenzen.')
-      if (t.usd >= 0.5) notesFor.push('Teurer Lauf: viele Schritte, jeder liest den ganzen Kontext.')
       if (notesFor.length === 0) notesFor.push('Unauffällig.')
 
       return (
@@ -564,6 +648,15 @@ export const register: Register = on => {
             </Box>
           </Box>
 
+          {split && (
+            <Box flexDirection="column">
+              {heading('Kosten nach Art', 'Schätzung')}
+              <Box mono flexDirection="column" paddingLeft={2}>
+                {splitRows(split)}
+              </Box>
+            </Box>
+          )}
+
           <Box flexDirection="column">
             {heading('Zahlen')}
             <Box mono flexDirection="column" paddingLeft={2}>
@@ -581,27 +674,16 @@ export const register: Register = on => {
             {heading('Werkzeuge', t.tools.length ? `${t.tools.length} · ~${kt(sum / 4)} Tokens` : undefined)}
             <Box mono flexDirection="column" paddingLeft={2}>
               {t.tools.length === 0 && <Text dimColor>keine</Text>}
-              {t.tools.map(x => (
-                <Box columnGap={1}>
-                  {bar(pctOf(x.chars, sum))}
-                  <Text wrap="truncate-end">
-                    {padR(cut(toolName(x.name), NAME_W), NAME_W)} {padL(`×${x.n}`, 4)} {padL(kt(x.chars / 4), 5)}{' '}
-                    {padL(`${pctOf(x.chars, sum)}%`, 4)}
-                  </Text>
-                </Box>
-              ))}
+              {t.tools.map(x =>
+                row(pctOf(x.chars, sum), `${padL(kt(x.chars / 4), 5)} ${padL(`×${x.n}`, 4)}`, toolName(x.name)),
+              )}
             </Box>
           </Box>
 
           <Box flexDirection="column">
             {heading('Hinweise')}
             <Box flexDirection="column" paddingLeft={2}>
-              {notesFor.map(x => (
-                <Box columnGap={1}>
-                  <Text dimColor>•</Text>
-                  <Text dimColor>{x}</Text>
-                </Box>
-              ))}
+              {notesFor.map(bullet)}
             </Box>
           </Box>
         </Box>
@@ -617,7 +699,7 @@ export const register: Register = on => {
     const mcpTokens = (b?.mcpTools ?? []).reduce((n, c) => n + c.tokens, 0)
     const memTokens = (b?.memoryFiles ?? []).reduce((n, c) => n + (c as { tokens?: number }).tokens!, 0) || 0
     const mcpTop = [...(b?.mcpTools ?? [])].sort((a, c) => c.tokens - a.tokens).slice(0, 4)
-    const sessionTools: ToolStat[] = [...(await read($, turns))]
+    const sessionTools: ToolStat[] = [...list]
       .flatMap(x => x.tools)
       .reduce<ToolStat[]>((acc, x) => {
         const one = acc.find(y => y.name === x.name)
@@ -631,12 +713,18 @@ export const register: Register = on => {
     const toolSum = sessionTools.reduce((n, x) => n + x.chars, 0)
     const tips = tipsFor(list, cats, mcpTokens, memTokens, sessionTools, u.context.percent ?? 0)
     const runs = [...list].reverse().slice(0, Math.max(10, room - 24))
-    const TITLE_W = Math.max(12, W - 26)
+    const TITLE_W = Math.max(10, W - 24)
+    const total = u.cost?.usd ?? 0
+    const inRuns = list.reduce((n, x) => n + x.usd, 0)
+    const outside = Math.max(0, total - inRuns)
+    const split = addSplit(list)
+    const hasSplit = split.read + split.write + split.input + split.output > 0
+    const stepSum = list.reduce((n, x) => n + (x.steps ?? 0), 0)
 
     return (
       <Box flexDirection="column" rowGap={1}>
         <Box flexDirection="column">
-          {heading('Limits', `Session ~${usd(u.cost?.usd ?? 0)} · gekürzt ~${kt(savedChars / 4)} Tokens`)}
+          {heading('Limits', `gekürzt ~${kt(savedChars / 4)} Tokens`)}
           <Box mono flexDirection="column" paddingLeft={2}>
             {u.rateLimits.length === 0 && <Text dimColor>noch keine Messwerte</Text>}
             {u.rateLimits.map(r => {
@@ -645,17 +733,13 @@ export const register: Register = on => {
               const isHot = r.percentUsed >= 90 || !!f?.early
               return (
                 <Box flexDirection="column">
-                  <Box columnGap={1}>
-                    <Text bold={isHot}>{padR(NAME[r.kind] ?? r.kind, 3)}</Text>
-                    {bar(pct, isHot)}
-                    <Text wrap="truncate-end" bold={isHot}>
-                      {padL(`${pct}%`, 4)}
-                      <Text dimColor>
-                        {f ? `  ↻ ${padR(fmt(f.resetIn), 6)}` : ''}
-                        {f?.projected !== undefined ? `  →~${Math.round(f.projected)}%` : ''}
-                      </Text>
+                  <Text wrap="truncate-end" bold={isHot}>
+                    {padR(NAME[r.kind] ?? r.kind, 3)} {bar(pct, isHot)} {padL(`${pct}%`, 4)}
+                    <Text dimColor>
+                      {f ? `  ↻ ${fmt(f.resetIn)}` : ''}
+                      {f?.projected !== undefined ? `  →~${Math.round(f.projected)}%` : ''}
                     </Text>
-                  </Box>
+                  </Text>
                   {f?.early && f.hitIn !== undefined && (
                     <Text bold color="warning">
                       {'    '}⚠ voll in ~{fmt(f.hitIn)}, vor dem Reset
@@ -668,17 +752,30 @@ export const register: Register = on => {
         </Box>
 
         <Box flexDirection="column">
-          {heading('Kontext', `${Math.round(u.context.percent ?? 0)}% belegt`)}
+          {heading('Kosten', `Session ~${usd(total)} · Schätzung`)}
+          <Box mono flexDirection="column" paddingLeft={2}>
+            {hasSplit ? splitRows(split) : <Text dimColor>noch kein Lauf gemessen</Text>}
+          </Box>
+          <Box flexDirection="column" paddingLeft={2}>
+            <Text dimColor wrap="truncate-end">
+              {glue(`Läufe ${usd(inRuns)}`)}
+              {stepSum ? ` · ${glue(`${stepSum} Schritte`)} · ${glue(`Ø ${usd(inRuns / stepSum)}`)}` : ''}
+            </Text>
+            {outside >= 0.01 && (
+              <Text dimColor wrap="truncate-end">
+                {glue(`außerhalb ${usd(outside)}`)}: vor Messbeginn, Kompaktieren, Pings
+              </Text>
+            )}
+          </Box>
+        </Box>
+
+        <Box flexDirection="column">
+          {heading('Kontext', `${Math.round(u.context.percent ?? 0)}% · ~${kt(u.context.tokens ?? catSum)} Tokens je Schritt`)}
           <Box mono flexDirection="column" paddingLeft={2}>
             {cats.length === 0 && <Text dimColor>noch keine Aufteilung</Text>}
-            {cats.map(c => (
-              <Box columnGap={1}>
-                {bar(pctOf(c.tokens, catSum))}
-                <Text wrap="truncate-end">
-                  {padR(cut(c.name, NAME_W), NAME_W)} {padL(kt(c.tokens), 5)} {padL(`${pctOf(c.tokens, catSum)}%`, 4)}
-                </Text>
-              </Box>
-            ))}
+            {cats.map(c =>
+              row(pctOf(c.tokens, catSum), `${padL(kt(c.tokens), 5)} ${padL(`${pctOf(c.tokens, catSum)}%`, 4)}`, c.name),
+            )}
           </Box>
           {mcpTop.length > 0 && (
             <Box flexDirection="column" paddingLeft={2}>
@@ -686,7 +783,7 @@ export const register: Register = on => {
               <Box mono flexDirection="column" paddingLeft={2}>
                 {mcpTop.map(m => (
                   <Text wrap="truncate-end">
-                    {padR(cut(m.name.replace(/^mcp__.+?__/, ''), NAME_W + 4), NAME_W + 4)} {padL(kt(m.tokens), 5)}
+                    {padL(kt(m.tokens), 5)} {cut(m.name.replace(/^mcp__.+?__/, ''), NAME_W + 4)}
                     <Text dimColor>{`  ${m.serverName}`}</Text>
                   </Text>
                 ))}
@@ -699,26 +796,16 @@ export const register: Register = on => {
           {heading('Werkzeuge', sessionTools.length ? `~${kt(toolSum / 4)} Tokens Ergebnis` : undefined)}
           <Box mono flexDirection="column" paddingLeft={2}>
             {sessionTools.length === 0 && <Text dimColor>noch nichts</Text>}
-            {sessionTools.slice(0, 6).map(x => (
-              <Box columnGap={1}>
-                {bar(pctOf(x.chars, toolSum))}
-                <Text wrap="truncate-end">
-                  {padR(cut(toolName(x.name), NAME_W), NAME_W)} {padL(`×${x.n}`, 4)} {padL(kt(x.chars / 4), 5)}
-                </Text>
-              </Box>
-            ))}
+            {sessionTools
+              .slice(0, 6)
+              .map(x => row(pctOf(x.chars, toolSum), `${padL(kt(x.chars / 4), 5)} ${padL(`×${x.n}`, 4)}`, toolName(x.name)))}
           </Box>
         </Box>
 
         <Box flexDirection="column">
           {heading('Spar-Tipps')}
           <Box flexDirection="column" paddingLeft={2}>
-            {tips.map(x => (
-              <Box columnGap={1}>
-                <Text dimColor>•</Text>
-                <Text dimColor>{x}</Text>
-              </Box>
-            ))}
+            {tips.map(bullet)}
           </Box>
         </Box>
 
@@ -732,7 +819,7 @@ export const register: Register = on => {
                   <Text dimColor>Nr</Text>
                 </Box>
                 <Box mono>
-                  <Text dimColor>{`${padL('Kosten', 6)}  ${padL('Ktx', 4)}  Titel`}</Text>
+                  <Text dimColor>{`${padL('Kosten', 6)} ${padL('Schr', 4)} ${padL('Ktx', 4)}  Titel`}</Text>
                 </Box>
               </Box>
             )}
@@ -743,7 +830,8 @@ export const register: Register = on => {
                 </Box>
                 <Box mono flexShrink={1}>
                   <Text wrap="truncate-end">
-                    {padL('läuft', 6)}  {padL(`${ctxFrom}%`, 4)}  <Text dimColor={isSystem}>{cut(label || '(ohne Text)', TITLE_W)}</Text>
+                    {padL('läuft', 6)} {padL(`${steps}`, 4)} {padL(`${ctxFrom}%`, 4)}{'  '}
+                    <Text dimColor={isSystem}>{cut(label || '(ohne Text)', TITLE_W)}</Text>
                   </Text>
                 </Box>
               </Box>
@@ -755,7 +843,8 @@ export const register: Register = on => {
                 </Box>
                 <Box mono flexShrink={1}>
                   <Text wrap="truncate-end">
-                    {padL(usd(x.usd), 6)}  {padL(`${x.ctx}%`, 4)}  <Text dimColor={x.isSystem}>{cut(x.label, TITLE_W)}</Text>
+                    {padL(usd(x.usd), 6)} {padL(x.steps ? `${x.steps}` : '–', 4)} {padL(`${x.ctx}%`, 4)}{'  '}
+                    <Text dimColor={x.isSystem}>{cut(x.label, TITLE_W)}</Text>
                   </Text>
                 </Box>
               </Box>
