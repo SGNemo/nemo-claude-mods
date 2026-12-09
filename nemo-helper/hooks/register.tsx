@@ -49,9 +49,37 @@ let isI18nDirty = false
 const CODE = /(^|\/)(web|server|mcp|extension|packages)\/(?!.*\.(md|test\.[tj]sx?|spec\.[tj]sx?)$)/
 const I18N = /(web\/src\/strings\.ts|web\/src\/i18n\/locales\/en\/)/
 
+const PUSH_MAIN = 'Nie auf main pushen.'
+
+/**
+ * True when a `git push` in the command targets main/master. Looks at the push arguments only (not the whole text), so a branch name like
+ * `fix/x-main` or the same words inside a commit message do not match. The destination of a refspec counts (`HEAD:main`, `+main`),
+ * the source does not (`main:feature`).
+ */
+function pushesToMain(cmd: string): boolean {
+  // Split at ; | && || and newlines, but not inside quotes: separators are found in a copy where quoted text is blanked out.
+  const masked = cmd.replace(/"[^"]*"|'[^']*'/g, q => '_'.repeat(q.length))
+  const segs: string[] = []
+  let from = 0
+  for (const s of masked.matchAll(/&&|\|\||[;|\n]/g)) {
+    segs.push(cmd.slice(from, s.index))
+    from = (s.index ?? 0) + s[0].length
+  }
+  segs.push(cmd.slice(from))
+  for (const seg of segs) {
+    const m = seg.trim().match(/^git(?:\s+-C\s+\S+)?\s+push\b(.*)$/)
+    if (!m) continue
+    const args = m[1].split(/\s+/).map(a => a.replace(/^['"]|['"]$/g, '')).filter(a => a && !a.startsWith('-'))
+    for (const ref of args.slice(1)) {
+      const dst = (ref.includes(':') ? ref.split(':').pop() ?? ref : ref).replace(/^\+/, '').replace(/^refs\/heads\//, '')
+      if (dst === 'main' || dst === 'master') return true
+    }
+  }
+  return false
+}
+
 const BASH_RULES: [RegExp, string][] = [
   [/git\s+push\b[^|;&]*(--force|--force-with-lease|\s-f\b)/, 'Kein Force-Push.'],
-  [/git\s+push\b[^|;&]*\b(origin\s+)?(main|master)\b/, 'Nie auf main pushen.'],
   [/git\s+tag\b/, 'Tags/Releases nur durch den Maintainer.'],
   [/git\s+rebase\b/, '`develop` per Merge reinholen, kein Rebase.'],
   [/playwright\s+install/, 'Nie `playwright install`; Chromium liegt in /opt/pw-browsers/chromium.'],
@@ -308,8 +336,8 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (await read($, isGuardOn)) {
       // Notes repo (SGNemo/nemo-scribble): CLAUDE.md allows pushing straight to its main; the main rule only guards the code repo.
-      const toScribble = /nemo-scribble/.test(e.command)
-      const hit = BASH_RULES.find(([re, msg]) => re.test(e.command) && !(toScribble && msg === 'Nie auf main pushen.'))
+      if (pushesToMain(e.command) && !/nemo-scribble/.test(e.command)) return { deny: `nemo-helper: ${PUSH_MAIN} (Schalter: /nemo-guard)` }
+      const hit = BASH_RULES.find(([re]) => re.test(e.command))
       if (hit) return { deny: `nemo-helper: ${hit[1]} (Schalter: /nemo-guard)` }
       const risky = RISKY.find(([re]) => re.test(e.command))
       if (risky && !warnedCmd.has(e.command)) {
