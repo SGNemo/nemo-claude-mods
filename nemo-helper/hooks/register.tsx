@@ -307,7 +307,9 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (await read($, isGuardOn)) {
-      const hit = BASH_RULES.find(([re]) => re.test(e.command))
+      // Notes repo (SGNemo/nemo-scribble): CLAUDE.md allows pushing straight to its main; the main rule only guards the code repo.
+      const toScribble = /nemo-scribble/.test(e.command)
+      const hit = BASH_RULES.find(([re, msg]) => re.test(e.command) && !(toScribble && msg === 'Nie auf main pushen.'))
       if (hit) return { deny: `nemo-helper: ${hit[1]} (Schalter: /nemo-guard)` }
       const risky = RISKY.find(([re]) => re.test(e.command))
       if (risky && !warnedCmd.has(e.command)) {
